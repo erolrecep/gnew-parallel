@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -408,6 +409,122 @@ static void test_e2e_halt_exit_code_and_brace_rules(void) {
     free(out);
 }
 
+static void test_cli_quoted_multiword_and_strict_halt(void) {
+    RCRE_Arena* arena = rcre_arena_create(1024 * 1024);
+    ASSERT_NOT_NULL(arena);
+
+    /* 1. Unit: gnp_cli_parse preserves full slices on single-quoted multi-word templates */
+    GNP_Config cfg = {0};
+    bool help_ver = false;
+    const char* av1[] = {"gnewp", "-u", "echo ITEM:hello {}", ":::", "x1"};
+    ASSERT_INT_EQ(0, gnp_cli_parse(5, av1, arena, &cfg, &help_ver));
+    ASSERT_INT_EQ(3, (int)cfg.num_cmd_tokens);
+    ASSERT_TRUE(rcre_slice_eq_cstr(cfg.cmd_tokens[0], "echo"));
+    ASSERT_TRUE(rcre_slice_eq_cstr(cfg.cmd_tokens[1], "ITEM:hello"));
+    ASSERT_TRUE(rcre_slice_eq_cstr(cfg.cmd_tokens[2], "{}"));
+
+    const char* av2[] = {"gnewp", "-u", "./byteprobe  A:B\tA.B  -c  col  {}", ":::", "X1"};
+    ASSERT_INT_EQ(0, gnp_cli_parse(5, av2, arena, &cfg, &help_ver));
+    ASSERT_INT_EQ(6, (int)cfg.num_cmd_tokens);
+    ASSERT_TRUE(rcre_slice_eq_cstr(cfg.cmd_tokens[0], "./byteprobe"));
+    ASSERT_TRUE(rcre_slice_eq_cstr(cfg.cmd_tokens[1], "A:B"));
+    ASSERT_TRUE(rcre_slice_eq_cstr(cfg.cmd_tokens[2], "A.B"));
+    ASSERT_TRUE(rcre_slice_eq_cstr(cfg.cmd_tokens[3], "-c"));
+    ASSERT_TRUE(rcre_slice_eq_cstr(cfg.cmd_tokens[4], "col"));
+    ASSERT_TRUE(rcre_slice_eq_cstr(cfg.cmd_tokens[5], "{}"));
+
+    /* 2. Unit: strict --halt validation rejects bare/unknown/unimplemented forms */
+    const char* bad_halts[] = {"now", "soon", "now,fail", "now,success=1", "now,fail=20%", "bogus"};
+    for (size_t k = 0; k < sizeof(bad_halts) / sizeof(bad_halts[0]); ++k) {
+        const char* av_bad[] = {"gnewp", "--halt", bad_halts[k], "echo", ":::", "a"};
+        ASSERT_TRUE(gnp_cli_parse(6, av_bad, arena, &cfg, &help_ver) != 0);
+    }
+    const char* av_ok_now[] = {"gnewp", "--halt", "now,fail=1", "echo", ":::", "a"};
+    ASSERT_INT_EQ(0, gnp_cli_parse(6, av_ok_now, arena, &cfg, &help_ver));
+    ASSERT_INT_EQ((int)GNP_HALT_NOW_FAIL, (int)cfg.halt_policy);
+
+    const char* av_ok_soon[] = {"gnewp", "--halt=soon,fail=1", "echo", ":::", "a"};
+    ASSERT_INT_EQ(0, gnp_cli_parse(5, av_ok_soon, arena, &cfg, &help_ver));
+    ASSERT_INT_EQ((int)GNP_HALT_SOON_FAIL, (int)cfg.halt_policy);
+
+    rcre_arena_destroy(arena);
+
+    /* 3. E2E byteprobe: exact argv verification for quoted multi-word templates */
+    const char* probe_py = "/tmp/gnewp_argv_probe.py";
+    FILE* fp = fopen(probe_py, "wb");
+    ASSERT_NOT_NULL(fp);
+    fprintf(fp, "#!/usr/bin/env python3\nimport sys\nprint('|'.join(sys.argv[1:]))\n");
+    fclose(fp);
+    chmod(probe_py, 0755);
+
+    char cmd[1024];
+    int status = 0;
+    snprintf(cmd, sizeof(cmd), "%s -u '%s A:B A.B -c col {}' ::: X1", GNEWP_BIN_PATH, probe_py);
+    char* out = run_cmd_capture(cmd, &status);
+    unlink(probe_py);
+    ASSERT_NOT_NULL(out);
+    ASSERT_INT_EQ(0, status);
+    ASSERT_INT_EQ(0, strcmp(out, "A:B|A.B|-c|col|X1\n"));
+    free(out);
+
+    /* 4. E2E & --dry-run repros: ITEM:hello, URL:https://x.io/p, grep -c, empty file, # comment, ! negation, and exit 255 on --halt now */
+    snprintf(cmd, sizeof(cmd), "%s -u 'echo ITEM:hello' ::: x1", GNEWP_BIN_PATH);
+    out = run_cmd_capture(cmd, &status);
+    ASSERT_NOT_NULL(out);
+    ASSERT_INT_EQ(0, status);
+    ASSERT_INT_EQ(0, strcmp(out, "ITEM:hello x1\n"));
+    free(out);
+
+    snprintf(cmd, sizeof(cmd), "%s --dry-run -u 'echo URL:https://x.io/p' ::: y", GNEWP_BIN_PATH);
+    out = run_cmd_capture(cmd, &status);
+    ASSERT_NOT_NULL(out);
+    ASSERT_INT_EQ(0, status);
+    ASSERT_INT_EQ(0, strcmp(out, "echo URL:https://x.io/p y\n"));
+    free(out);
+
+    const char* gf = "/tmp/gnewp_grep_f.txt";
+    fp = fopen(gf, "wb"); ASSERT_NOT_NULL(fp); fprintf(fp, "x\no\nx\n"); fclose(fp);
+    snprintf(cmd, sizeof(cmd), "%s -u 'grep -c x' ::: %s", GNEWP_BIN_PATH, gf);
+    out = run_cmd_capture(cmd, &status);
+    unlink(gf);
+    ASSERT_NOT_NULL(out);
+    ASSERT_INT_EQ(0, status);
+    ASSERT_INT_EQ(0, strcmp(out, "2\n"));
+    free(out);
+
+    const char* ef = "/tmp/gnewp_empty_f.txt";
+    fp = fopen(ef, "wb"); ASSERT_NOT_NULL(fp); fclose(fp);
+    snprintf(cmd, sizeof(cmd), "%s -u 'echo {}' ::: %s", GNEWP_BIN_PATH, ef);
+    out = run_cmd_capture(cmd, &status);
+    unlink(ef);
+    ASSERT_NOT_NULL(out);
+    ASSERT_INT_EQ(0, status);
+    char expected_ef[128];
+    snprintf(expected_ef, sizeof(expected_ef), "%s\n", ef);
+    ASSERT_INT_EQ(0, strcmp(out, expected_ef));
+    free(out);
+
+    snprintf(cmd, sizeof(cmd), "%s -u 'echo {} # trailing shell comment' ::: ok", GNEWP_BIN_PATH);
+    out = run_cmd_capture(cmd, &status);
+    ASSERT_NOT_NULL(out);
+    ASSERT_INT_EQ(0, status);
+    ASSERT_INT_EQ(0, strcmp(out, "ok\n"));
+    free(out);
+
+    snprintf(cmd, sizeof(cmd), "%s -u '! /usr/bin/false' ::: ok", GNEWP_BIN_PATH);
+    out = run_cmd_capture(cmd, &status);
+    ASSERT_NOT_NULL(out);
+    ASSERT_INT_EQ(0, status);
+    free(out);
+
+    snprintf(cmd, sizeof(cmd), "%s --halt now echo ::: a 2>/dev/null", GNEWP_BIN_PATH);
+    out = run_cmd_capture(cmd, &status);
+    ASSERT_NOT_NULL(out);
+    ASSERT_TRUE(WIFEXITED(status));
+    ASSERT_INT_EQ(255, WEXITSTATUS(status));
+    free(out);
+}
+
 int main(void) {
     rcre_hal_init();
     test_suite_begin("GNew Parallel (gnewp) — C23 + RCRE Core & Integration Suite");
@@ -422,5 +539,6 @@ int main(void) {
     TEST_RUN(test_e2e_worker_early_exit_detection);
     TEST_RUN(test_e2e_wide_colsep_24_columns);
     TEST_RUN(test_e2e_halt_exit_code_and_brace_rules);
+    TEST_RUN(test_cli_quoted_multiword_and_strict_halt);
     return test_suite_report();
 }

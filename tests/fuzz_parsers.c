@@ -99,6 +99,34 @@ int main(void) {
         size_t cut = gnp_find_record_cut(stream_buf, slen, blk, mode, rcre_slice_sub(args[1], 0, (sep_len ? sep_len : 1)));
         assert(cut <= slen);
 
+        /* Fuzz gnp_cli_parse single-quoted command splitter & assert lossless non-WS byte preservation */
+        char cmd_cstr[514];
+        size_t clen = 0;
+        cmd_cstr[clen++] = 'c'; /* ensure command does not start with '-' option prefix */
+        for (size_t k = 0; k < tlen; ++k) {
+            cmd_cstr[clen++] = (tmpl_buf[k] == '\0') ? ' ' : (char)tmpl_buf[k];
+        }
+        cmd_cstr[clen] = '\0';
+        const char* av_fuzz[] = {"gnewp", cmd_cstr, ":::", "item1"};
+        GNP_Config fcfg = {0};
+        bool fhelp = false;
+        if (gnp_cli_parse(4, av_fuzz, arena, &fcfg, &fhelp) == 0 && !fhelp && fcfg.num_cmd_tokens > 1) {
+            RCRE_Slice trimmed = rcre_slice_trim_ascii(fcfg.raw_cmd_template);
+            size_t raw_non_ws = 0;
+            for (size_t k = 0; k < trimmed.len; ++k) {
+                uint8_t b = trimmed.data[k];
+                if (b != ' ' && b != '\t') raw_non_ws++;
+            }
+            size_t tok_non_ws = 0;
+            for (size_t t = 0; t < fcfg.num_cmd_tokens; ++t) {
+                for (size_t k = 0; k < fcfg.cmd_tokens[t].len; ++k) {
+                    uint8_t b = fcfg.cmd_tokens[t].data[k];
+                    if (b != ' ' && b != '\t') tok_non_ws++;
+                }
+            }
+            assert(raw_non_ws == tok_non_ws);
+        }
+
         rcre_arena_temp_end(scope);
     }
 

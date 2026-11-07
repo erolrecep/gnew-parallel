@@ -151,14 +151,14 @@ with open("'"$TMP_DIR"'/server_256m.log", "wb") as f:
         f.write(block)
 '
 LOG_BYTES=$(wc -c < "$TMP_DIR/server_256m.log" | tr -d ' ')
-GNEWP_ERR_CNT=$("$GNEWP" -j 12 --pipe --block 16M grep -c ERROR < "$TMP_DIR/server_256m.log" | awk '{s+=$1} END {print s}')
+GNEWP_ERR_CNT=$("$GNEWP" -j 12 --pipe --block 16M 'grep -c ERROR' < "$TMP_DIR/server_256m.log" | awk '{s+=$1} END {print s}')
 [[ "$GNEWP_ERR_CNT" -eq 1310720 ]]
-gnewp_log_ms=$(bench_median_ms 3 "$GNEWP -j 12 --pipe --block 16M grep -c ERROR < '$TMP_DIR/server_256m.log' >/dev/null")
+gnewp_log_ms=$(bench_median_ms 3 "$GNEWP -j 12 --pipe --block 16M 'grep -c ERROR' < '$TMP_DIR/server_256m.log' >/dev/null")
 echo "  -> gnewp:        ${gnewp_log_ms} ms ($(gib_per_s "$LOG_BYTES" "$gnewp_log_ms") GiB/s, matches=${GNEWP_ERR_CNT})"
 if [[ "$HAS_GNU" -eq 1 ]]; then
-    GNU_ERR_CNT=$(parallel --will-cite -j 12 --pipe --block 16M grep -c ERROR < "$TMP_DIR/server_256m.log" 2>/dev/null | awk '{s+=$1} END {print s}')
+    GNU_ERR_CNT=$(parallel --will-cite -j 12 --pipe --block 16M 'grep -c ERROR' < "$TMP_DIR/server_256m.log" 2>/dev/null | awk '{s+=$1} END {print s}')
     [[ "$GNU_ERR_CNT" -eq "$GNEWP_ERR_CNT" ]]
-    gnu_log_ms=$(bench_median_ms 3 "parallel --will-cite -j 12 --pipe --block 16M grep -c ERROR < '$TMP_DIR/server_256m.log' >/dev/null 2>&1")
+    gnu_log_ms=$(bench_median_ms 3 "parallel --will-cite -j 12 --pipe --block 16M 'grep -c ERROR' < '$TMP_DIR/server_256m.log' >/dev/null 2>&1")
     echo "  -> GNU parallel: ${gnu_log_ms} ms ($(gib_per_s "$LOG_BYTES" "$gnu_log_ms") GiB/s, matches=${GNU_ERR_CNT}, $(speedup_str "$gnu_log_ms" "$gnewp_log_ms") faster)"
 fi
 rm -f "$TMP_DIR/server_256m.log"

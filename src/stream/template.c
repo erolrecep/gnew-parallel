@@ -23,7 +23,8 @@ static bool is_shell_only_builtin(RCRE_Slice word) {
     static const char* const builtins[] = {
         "exit", "cd", "export", "unset", "umask", "ulimit", "eval", "exec",
         "set", "shift", "trap", "wait", "times", "return", "local", "readonly",
-        "source", ".", ":", "alias", "unalias", "type", "command", "builtin", "read"
+        "source", ".", ":", "alias", "unalias", "type", "command", "builtin", "read",
+        "if", "for", "while", "until", "case", "!"
     };
     for (size_t i = 0; i < sizeof(builtins) / sizeof(builtins[0]); ++i) {
         if (rcre_slice_eq_cstr(word, builtins[i])) {
@@ -53,6 +54,9 @@ bool gnp_template_needs_shell(RCRE_Slice raw_cmd) {
 
     for (size_t i = 0; i < raw_cmd.len; ++i) {
         uint8_t c = raw_cmd.data[i];
+        if (c == '#' && (i == 0 || raw_cmd.data[i - 1] == ' ' || raw_cmd.data[i - 1] == '\t')) {
+            return true; /* POSIX shell comment: # at start of word */
+        }
         switch (c) {
             case '|': case '&': case ';': case '<': case '>':
             case '$': case '`': case '*': case '?': case '[':
@@ -73,11 +77,7 @@ bool gnp_tokens_need_shell(const RCRE_Slice* tokens, size_t num_tokens) {
     }
     /* When num_tokens > 1, the caller's shell already tokenized argv[]!
        Only invoke /bin/sh if token[0] is a shell builtin/keyword or a token is a shell operator. */
-    RCRE_Slice t0 = tokens[0];
-    if (is_shell_only_builtin(t0) ||
-        rcre_slice_eq_cstr(t0, "if") || rcre_slice_eq_cstr(t0, "for") ||
-        rcre_slice_eq_cstr(t0, "while") || rcre_slice_eq_cstr(t0, "until") ||
-        rcre_slice_eq_cstr(t0, "case") || rcre_slice_eq_cstr(t0, "!")) {
+    if (is_shell_only_builtin(tokens[0])) {
         return true;
     }
     for (size_t k = 0; k < num_tokens; ++k) {

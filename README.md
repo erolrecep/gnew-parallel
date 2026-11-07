@@ -4,7 +4,7 @@
 
 **Topology-, SIMD-I/O-, and Accelerator-Aware Modernization of GNU Parallel in ISO C23 + RCRE.**
 
-`gnewp` (v0.2.0) preserves the core zero-daemon Unix CLI ergonomics of GNU Parallel (`:::`, `::::`, `--pipe`, `{}`, `{.}`, `{/}`, `--colsep`, `--joblog`, `--resume-failed`, `-k`) while replacing the ~15,000-line Perl 5 interpreter core with a zero-dependency **ISO C23** systems engine powered by [**RCRE v1.1**](https://github.com/erolrecep/rcre).
+`gnewp` (v0.2.1) preserves the core zero-daemon Unix CLI ergonomics of GNU Parallel (`:::`, `::::`, `--pipe`, `{}`, `{.}`, `{/}`, `--colsep`, `--joblog`, `--resume-failed`, `-k`) while replacing the ~15,000-line Perl 5 interpreter core with a zero-dependency **ISO C23** systems engine powered by [**RCRE v1.1**](https://github.com/erolrecep/rcre).
 
 > 📖 **5-Page Technical E-Book:** ***GNew Parallel for Efficient Resource Management for Scientific Computing***  
 > [**📥 Download PDF**](./docs/GNew_Parallel_Scientific_Resource_Management_EBook.pdf?raw=1) &bull; [**Read Online (`docs/EBOOK.md`)**](./docs/EBOOK.md) &bull; [**View PDF in Repo**](./docs/GNew_Parallel_Scientific_Resource_Management_EBook.pdf)
@@ -14,9 +14,9 @@
 ## Core Architectural Pillars
 
 1. **Shell-Bypass Direct Execution (`posix_spawnp`):** Commands free of shell metacharacters and shell-only builtins bypass `/bin/sh -c` completely, constructing `argv[]` inside per-dispatch `RCRE_ArenaTemp` scratchpads with O(1) rewind and zero heap fragmentation.
-2. **ARM NEON & x86 AVX2 SIMD `--pipe` Splitter:** Uses `rcre_hal.find_byte` vector micro-kernels plus zero-copy `mmap` on seekable inputs to split multi-gigabyte line, FASTA (`\n>`), and atomic 4-line FASTQ streams at **2.25–3.14 GiB/s**.
+2. **ARM NEON & x86 AVX2 SIMD `--pipe` Splitter:** Uses `rcre_hal.find_byte` vector micro-kernels plus zero-copy `mmap` on seekable inputs to split multi-gigabyte line, FASTA (`\n>`), and atomic 4-line FASTQ streams at **2.34–3.23 GiB/s**.
 3. **Apple Silicon & HPC Topology Sympathy:**
-   * `--cores=perf|eff|all` steers jobs onto Apple Silicon Performance (P) or Efficiency (E) cores via Mach QoS (`<pthread/qos.h>` / `<pthread/spawn.h>`).
+   * `--cores=perf|eff|all` steers jobs onto Apple Silicon Performance (P) or Efficiency (E) cores via Mach QoS (`<pthread/qos.h>` / `<pthread/spawn.h>`; safe no-op on Linux).
    * On Linux, automatically honors `cgroups v2` (`cpu.max`) and `SLURM_CPUS_ON_NODE` CPU quotas.
    * Monitors macOS Unified Memory (`kern.memorystatus_vm_pressure_level`) and Linux PSI (`/proc/pressure/memory`) to pause new spawns before triggering swap-death or OOM kills.
 4. **Dynamic NVML GPU VRAM-Gated Scheduling & Loss-Proof `--worker` Pools:**
@@ -27,31 +27,31 @@
    * **Rule #1:** Fat-pointer `RCRE_Slice` views everywhere—zero NUL-terminated `char*` parsing or fixed column caps (`--colsep` scales to arbitrary column counts).
    * **Rule #2:** Poison-on-close `GNP_Fd` descriptors (`FD_CLOEXEC`) preventing double-close `fd` reuse races.
    * **Rule #3:** Strictly single-threaded `kqueue` (macOS/BSD) / `epoll` (Linux) reactor with async-signal-safe self-pipe signal serialization.
-   * **Rule #4:** Continuous Clang/GCC `AddressSanitizer` + `UndefinedBehaviorSanitizer` (11 test suites, 81 assertions) + 25,000-iteration adversarial parser fuzzing (`make fuzz`) on macOS & Linux CI.
+   * **Rule #4:** Continuous Clang/GCC `AddressSanitizer` + `UndefinedBehaviorSanitizer` (12 test suites, 131 assertions) + 25,000-iteration adversarial parser fuzzing (`make fuzz`) on macOS & Linux CI.
 
 ---
 
 ## Documentation & Benchmarks
 
 - [**📥 5-Page Technical E-Book (PDF Download)**](./docs/GNew_Parallel_Scientific_Resource_Management_EBook.pdf?raw=1) ([Markdown Edition](./docs/EBOOK.md)) — *GNew Parallel for Efficient Resource Management for Scientific Computing*: why ISO C23 & RCRE were selected, the reactor/SIMD/NVML backbone, and getting started recipes.
-- [**GNU Parallel vs. GNew Parallel (`comparison.md`)**](./comparison.md) — Side-by-side CLI syntax equivalence, architectural breakdown, and audited benchmarks separating **Apples-to-Apples Orchestration Speedups (2.0×–23.3× faster, 11.5× lower RAM)** from **`--worker` Cold-Start Amortization (28.3×–55.5× faster)**.
+- [**GNU Parallel vs. GNew Parallel (`comparison.md`)**](./comparison.md) — Side-by-side CLI syntax equivalence, architectural breakdown, and verbatim audited benchmarks separating **Apples-to-Apples Orchestration Speedups (~1.7×–22.4× faster, 11.6× lower RAM)** from **`--worker` Cold-Start Amortization (28.0×–57.7× faster)**.
 - [**Real-World Production Workflows (`real_world_usage.md`)**](./real_world_usage.md) — Production recipes across bioinformatics, wide TSV cohorts, multi-GPU AI/Cryo-EM, Apple Silicon workstations, and high-throughput log pipelines.
 
 ---
 
 ## Supported CLI Scope & Operational Notes
 
-| Category | Supported in `gnewp` v0.2.0 | Intentionally Out-of-Scope (Use GNU Parallel / `srun`) |
+| Category | Supported in `gnewp` v0.2.1 | Intentionally Out-of-Scope (Use GNU Parallel / `srun`) |
 | :--- | :--- | :--- |
 | **Input & Tabular** | `:::`, `::::`, `stdin` lines, `-0` / `--null`, `--colsep` (unlimited `{1}`..`{N}`) | `--csv` (RFC-4180 quoted fields), `--header` named `{col}` |
 | **Placeholders** | `{}`, `{.}`, `{/}`, `{//}`, `{/.}`, `{1}`..`{N}` + modifiers, `{#}`, `{%}`, `{gpu}` | `{= perl expr =}` inline Perl evaluation blocks |
 | **Execution & Order** | `-j` / `--jobs`, `-k` / `--keep-order`, `-u` / `--ungroup`, `--shell`, `--dry-run` | `--tag` / `--tagstring`, `-X` / `-m` / `--xargs`, `-N`, `--delay`, `--timeout` |
 | **Streaming & Pools** | `--pipe`, `--pipepart`, `--block`, `--recend`, `--fasta`, `--fastq`, `--worker` | `--cat`, `--fifo`, `--tmux`, `--semaphore` (`sem`) |
-| **Fault Tolerance** | `--joblog`, `--resume`, `--resume-failed`, `--retries`, `--halt <soon\|now>,fail=1` | `-S` / `--sshlogin` remote SSH multiplexing (use Slurm `srun` + `gnewp`), `--env` |
+| **Fault Tolerance** | `--joblog`, `--resume`, `--resume-failed`, `--retries`, `--halt never\|<soon\|now>,fail=1` | `-S` / `--sshlogin` remote SSH multiplexing (use Slurm `srun` + `gnewp`), `--env` |
 | **Hardware & Trace** | `--cores=perf\|eff\|all`, `--gpus[=N]`, `--vram-per-job`, `--no-mem-guard`, `--profile`, `--bar`/`--eta` | `--memfree` static threshold (replaced by OS pressure guard) |
 
 **Operational Contracts:**
-- **`--worker` EOF Contract:** Children launched under `--worker` receive newline-delimited items (tab-joined when multiple sources/columns are active) on `stdin` and **must read until `EOF`**. If a worker exits early with unread items, `gnewp` reports an error on `stderr` and exits non-zero.
+- **`--worker` EOF, GPU & Batch Contract:** Children launched under `--worker` receive newline-delimited items (tab-joined when multiple sources/columns are active) on `stdin` and **must read until `EOF`**; early exits with unread items fail loudly. `--worker` honors `--gpus` / `--vram-per-job` reservations, logs `--joblog` / `--resume` per worker batch (keep `-j` identical when resuming), and skips `--retries` (emitting a `stderr` warning).
 - **`::::` vs. `--pipe` Memory Residency:** `:::: file` loads the argument list into `RCRE_Arena` upfront to compute Cartesian products and progress totals. For multi-gigabyte streaming datasets, use `--pipe` (`mmap` / bounded sliding window).
 
 ---
@@ -60,7 +60,7 @@
 
 ```bash
 make all              # Build optimized bin/gnewp
-make test             # Run 11 unit & end-to-end suites (81 assertions)
+make test             # Run 12 unit & end-to-end suites (131 assertions)
 make test-sanitizers  # Verify 0 leaks & 0 UB under ASan + UBSan
 make fuzz             # Run 25,000-iteration adversarial parser/splitter fuzzer
 make bench            # Run audited head-to-head benchmark vs. Perl GNU Parallel

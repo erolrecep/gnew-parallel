@@ -7,7 +7,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
+
+static bool is_regular_executable(const char* path) {
+    if (!path || path[0] == '\0') return false;
+    struct stat st;
+    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) return false;
+    return access(path, X_OK) == 0;
+}
 
 static bool parse_byte_size(RCRE_Slice s, size_t* out_bytes) {
     if (!s.data || s.len == 0 || !out_bytes) return false;
@@ -127,7 +135,7 @@ void gnp_cli_print_help(const char* prog) {
     printf("  cat data.fastq | %s --pipe --fastq --block 16M [command]\n\n", prog);
     printf("Core Options:\n");
     printf("  -j, --jobs <N>           Concurrent job slots (0 = auto from quota/tier)\n");
-    printf("  --cores <perf|eff|all>   Apple Silicon P/E QoS steering (Linux honors cgroups/SLURM)\n");
+    printf("  --cores <perf|eff|all>   macOS P/E QoS steering (no-op on Linux; auto -j honors cgroups/SLURM)\n");
     printf("  -k, --keep-order         Preserve strict input sequence order on stdout\n");
     printf("  -u, --ungroup            Emit each job's output as soon as it finishes\n");
     printf("  -0, --null               Use NUL ('\\0') input delimiter instead of newline\n");
@@ -138,9 +146,9 @@ void gnp_cli_print_help(const char* prog) {
     printf("  --fasta / --fastq        Atomic FASTA ('\\n>') or 4-line FASTQ SIMD splitting\n");
     printf("  --gpus[=<N>]             Enable NVML GPU scheduling & CUDA_VISIBLE_DEVICES\n");
     printf("  --vram-per-job <size>    Minimum free VRAM required per GPU task (e.g. 4G, 512M)\n");
-    printf("  --worker                 Persistent stdin/stdout workers (must drain stdin to EOF)\n");
-    printf("  --retries <N>            Retry failed non-zero tasks up to N times\n");
-    printf("  --halt <soon|now>,fail=1 Halt execution when any job fails (propagates exit status)\n");
+    printf("  --worker                 Persistent stdin/stdout workers (drain stdin to EOF; batch --joblog; no --retries)\n");
+    printf("  --retries <N>            Retry failed per-item tasks up to N times (not used with --pipe/--worker)\n");
+    printf("  --halt <mode>            Halt policy: never | soon,fail=1 | now,fail=1 (propagates failing exit status)\n");
     printf("  --joblog <file>          Write GNU Parallel-compatible TSV execution log\n");
     printf("  --resume / --resume-failed Skip completed (or succeeded) Seq IDs in --joblog\n");
     printf("  --profile <trace.json>   Export Chrome Tracing / Perfetto hardware timeline\n");
@@ -283,10 +291,22 @@ int gnp_cli_parse(int argc,
             out_cfg->retries = (uint32_t)r;
         } else if (strcmp(a, "--halt") == 0 || strncmp(a, "--halt=", 7) == 0) {
             const char* val = (a[6] == '=') ? (a + 7) : ((++i < sep_idx) ? argv[i] : nullptr);
-            if (!val) return -1;
-            if (strncmp(val, "now", 3) == 0) out_cfg->halt_policy = GNP_HALT_NOW_FAIL;
-            else if (strncmp(val, "soon", 4) == 0) out_cfg->halt_policy = GNP_HALT_SOON_FAIL;
-            else out_cfg->halt_policy = GNP_HALT_NEVER;
+            if (!val) {
+                fprintf(stderr, "gnewp: --halt requires an argument\n");
+                return -1;
+            }
+            if (strcmp(val, "never") == 0 || strcmp(val, "0") == 0) {
+                out_cfg->halt_policy = GNP_HALT_NEVER;
+            } else if (strcmp(val, "soon,fail=1") == 0 || strcmp(val, "1") == 0) {
+                out_cfg->halt_policy = GNP_HALT_SOON_FAIL;
+            } else if (strcmp(val, "now,fail=1") == 0 || strcmp(val, "2") == 0) {
+                out_cfg->halt_policy = GNP_HALT_NOW_FAIL;
+            } else {
+                fprintf(stderr,
+                        "gnewp: invalid --halt value '%s' (supported: never, 0, soon,fail=1, 1, now,fail=1, 2)\n",
+                        val);
+                return -1;
+            }
         } else if (strcmp(a, "--joblog") == 0) {
             if (++i >= sep_idx) return -1;
             out_cfg->joblog_path = argv[i];
@@ -327,7 +347,7 @@ int gnp_cli_parse(int argc,
             (rcre_slice_find_byte(out_cfg->raw_cmd_template, ' ') != RCRE_NPOS ||
              rcre_slice_find_byte(out_cfg->raw_cmd_template, '\t') != RCRE_NPOS) &&
             !gnp_template_needs_shell(out_cfg->raw_cmd_template) &&
-            access(argv[i], X_OK) != 0) {
+            !is_regular_executable(argv[i])) {
             RCRE_Slice s = rcre_slice_trim_ascii(out_cfg->raw_cmd_template);
             size_t cap_toks = rcre_slice_count_byte(s, ' ') + rcre_slice_count_byte(s, '\t') + 1;
             RCRE_Slice* split_toks = (RCRE_Slice*)rcre_arena_alloc(arena, cap_toks * sizeof(RCRE_Slice), 8);
@@ -339,7 +359,7 @@ int gnp_cli_parse(int argc,
                     if (p >= s.len) break;
                     size_t start = p;
                     while (p < s.len && s.data[p] != ' ' && s.data[p] != '\t') p++;
-                    split_toks[st_cnt++] = rcre_slice_sub(s, start, p - start);
+                    split_toks[st_cnt++] = rcre_slice_sub(s, start, p);
                 }
                 if (st_cnt > 0) {
                     out_cfg->cmd_tokens     = split_toks;
@@ -400,6 +420,15 @@ int gnp_cli_parse(int argc,
 
     if (out_cfg->pipe_mode && out_cfg->num_sources > 0) {
         fprintf(stderr, "gnewp: warning: --pipe reads from stdin; ignoring ::: / :::: argument sources\n");
+    }
+    if (out_cfg->retries > 0 && (out_cfg->pipe_mode || out_cfg->worker_mode)) {
+        fprintf(stderr,
+                "gnewp: warning: --retries is ignored in %s mode (multi-record batches are not replayed)\n",
+                out_cfg->worker_mode ? "--worker" : "--pipe");
+    }
+    if (out_cfg->worker_mode && (out_cfg->resume || out_cfg->resume_failed)) {
+        fprintf(stderr,
+                "gnewp: warning: --resume with --worker skips at worker-batch granularity; keep -j identical across runs\n");
     }
 
     /* If neither --pipe nor ::: was provided, read arguments from stdin */
