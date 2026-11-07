@@ -1,0 +1,385 @@
+/**
+ * @file args.c
+ * @brief GNU Parallel-Compatible CLI Flag & ::: / :::: Source Pre-Lexer
+ */
+
+#include "gnewp.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static bool parse_byte_size(RCRE_Slice s, size_t* out_bytes) {
+    if (!s.data || s.len == 0 || !out_bytes) return false;
+    uint64_t mult = 1;
+    uint8_t last = s.data[s.len - 1];
+    if (last == 'k' || last == 'K') {
+        mult = 1024ULL;
+        s.len--;
+    } else if (last == 'm' || last == 'M') {
+        mult = 1024ULL * 1024ULL;
+        s.len--;
+    } else if (last == 'g' || last == 'G') {
+        mult = 1024ULL * 1024ULL * 1024ULL;
+        s.len--;
+    }
+    uint64_t base = 0;
+    if (!rcre_slice_parse_u64(s, &base) || base == 0) return false;
+    *out_bytes = (size_t)(base * mult);
+    return true;
+}
+
+static uint8_t* read_entire_fd(FILE* fp, RCRE_Arena* arena, size_t* out_len) {
+    *out_len = 0;
+    size_t cap = 8192;
+    size_t len = 0;
+    uint8_t* tmp = (uint8_t*)malloc(cap);
+    if (!tmp) return nullptr;
+
+    while (true) {
+        if (len == cap) {
+            size_t ncap = cap * 2;
+            uint8_t* grown = (uint8_t*)realloc(tmp, ncap);
+            if (!grown) { free(tmp); return nullptr; }
+            tmp = grown;
+            cap = ncap;
+        }
+        size_t n = fread(tmp + len, 1, cap - len, fp);
+        len += n;
+        if (n == 0) {
+            if (feof(fp)) break;
+            free(tmp);
+            return nullptr;
+        }
+    }
+
+    uint8_t* perm = (uint8_t*)rcre_arena_alloc(arena, len > 0 ? len : 1, 8);
+    if (!perm) {
+        free(tmp);
+        return nullptr;
+    }
+    if (len > 0) {
+        memcpy(perm, tmp, len);
+    }
+    free(tmp);
+    *out_len = len;
+    return perm;
+}
+
+static int load_items_from_buffer(const uint8_t* buf,
+                                  size_t len,
+                                  bool null_delim,
+                                  RCRE_Arena* arena,
+                                  GNP_InputSource* dst_src) {
+    uint8_t delim = null_delim ? '\0' : '\n';
+    RCRE_Slice full = rcre_slice_from_parts(buf, len);
+    size_t est = rcre_slice_count_byte(full, delim) + 1;
+
+    RCRE_Slice* items = (RCRE_Slice*)rcre_arena_alloc(arena, est * sizeof(RCRE_Slice), 8);
+    if (!items) return -1;
+
+    size_t count = 0;
+    RCRE_Slice rem = full;
+    while (rem.len > 0) {
+        RCRE_SlicePair p = rcre_slice_split_once_byte(rem, delim);
+        RCRE_Slice tok = p.head;
+        if (!null_delim && tok.len > 0 && tok.data[tok.len - 1] == '\r') {
+            tok.len--;
+        }
+        /* Skip trailing empty line after final delimiter, matching GNU Parallel */
+        if (p.found || tok.len > 0) {
+            items[count++] = tok;
+        }
+        if (!p.found) break;
+        rem = p.tail;
+    }
+
+    dst_src->items = items;
+    dst_src->count = count;
+    return 0;
+}
+
+static int load_items_from_file(const char* filepath,
+                                bool null_delim,
+                                RCRE_Arena* arena,
+                                GNP_InputSource* dst_src) {
+    FILE* fp = (strcmp(filepath, "-") == 0) ? stdin : fopen(filepath, "rb");
+    if (!fp) {
+        fprintf(stderr, "gnewp: cannot open input file '%s'\n", filepath);
+        return -1;
+    }
+    size_t len = 0;
+    uint8_t* data = read_entire_fd(fp, arena, &len);
+    if (fp != stdin) fclose(fp);
+    if (!data) return -1;
+    return load_items_from_buffer(data, len, null_delim, arena, dst_src);
+}
+
+void gnp_cli_print_help(const char* prog) {
+    RCRE_CpuTopology topo = rcre_cpu_get_topology();
+    printf("GNew Parallel (gnewp) v0.1.0 — Modern C23 + RCRE Topology & SIMD Task Engine\n");
+    printf("Host: %s | Logical: %u (P: %u, E: %u, Quota: %u) | SIMD: %s\n\n",
+           rcre_cpu_get_brand(),
+           topo.logical_cores, topo.perf_cores, topo.eff_cores, topo.effective_quota_cores,
+           rcre_hal.backend_name);
+    printf("Usage:\n");
+    printf("  %s [options] [command [args...]] ::: arg1 arg2 ... [:::: argfile]\n", prog);
+    printf("  cat data.fastq | %s --pipe --fastq --block 16M [command]\n\n", prog);
+    printf("Core Options:\n");
+    printf("  -j, --jobs <N>           Concurrent job slots (0 = auto from quota/tier)\n");
+    printf("  --cores <perf|eff|all>   Apple Silicon P/E QoS & asymmetric core steering\n");
+    printf("  -k, --keep-order         Preserve strict input sequence order on stdout\n");
+    printf("  -u, --ungroup            Emit each job's output as soon as it finishes\n");
+    printf("  -0, --null               Use NUL ('\\0') input delimiter instead of newline\n");
+    printf("  --colsep <sep>           Split input lines into positional {1}..{N} columns\n");
+    printf("  --pipe                   Split stdin into record-aligned chunks for children\n");
+    printf("  --block <size>           Target chunk size for --pipe (e.g. 64K, 16M, 1G)\n");
+    printf("  --recend <str>           Record end delimiter for --pipe (default: '\\n')\n");
+    printf("  --fasta / --fastq        Atomic FASTA ('\\n>') or 4-line FASTQ SIMD splitting\n");
+    printf("  --gpus[=<N>]             Enable NVML GPU scheduling & CUDA_VISIBLE_DEVICES\n");
+    printf("  --vram-per-job <size>    Minimum free VRAM required per GPU task (e.g. 4G, 512M)\n");
+    printf("  --worker                 Keep persistent child workers alive across stdin lines\n");
+    printf("  --retries <N>            Retry failed non-zero tasks up to N times\n");
+    printf("  --halt <soon|now>,fail=1 Halt execution when any job fails\n");
+    printf("  --joblog <file>          Write GNU Parallel-compatible TSV execution log\n");
+    printf("  --resume / --resume-failed Skip completed (or succeeded) Seq IDs in --joblog\n");
+    printf("  --profile <trace.json>   Export Chrome Tracing / Perfetto hardware timeline\n");
+    printf("  --no-mem-guard           Disable Unified Memory / Linux PSI pressure throttling\n");
+    printf("  --shell                  Force /bin/sh -c even when command has no metacharacters\n");
+    printf("  --dry-run                Print expanded commands without spawning processes\n");
+    printf("  --bar, --eta             Display live progress on stderr\n");
+    printf("  -h, --help / --version   Show help or version information\n");
+}
+
+int gnp_cli_parse(int argc,
+                  const char* const* argv,
+                  RCRE_Arena* arena,
+                  GNP_Config* out_cfg,
+                  bool* out_help_or_version) {
+    if (!argv || !arena || !out_cfg || !out_help_or_version) return -1;
+    *out_help_or_version = false;
+
+    memset(out_cfg, 0, sizeof(*out_cfg));
+    out_cfg->block_bytes = 1024ULL * 1024ULL; /* 1 MiB default */
+    out_cfg->rec_end     = rcre_slice_from_cstr("\n");
+    out_cfg->keep_order  = false;
+    out_cfg->mem_guard   = true;
+
+    /* Locate first ::: or :::: separator */
+    int sep_idx = argc;
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], ":::") == 0 || strcmp(argv[i], "::::") == 0) {
+            sep_idx = i;
+            break;
+        }
+    }
+
+    int i = 1;
+    while (i < sep_idx) {
+        const char* a = argv[i];
+        if (a[0] != '-' || strcmp(a, "-") == 0) {
+            break; /* Start of command template */
+        }
+        if (strcmp(a, "--") == 0) {
+            i++;
+            break;
+        }
+        if (strcmp(a, "-h") == 0 || strcmp(a, "--help") == 0) {
+            gnp_cli_print_help(argv[0]);
+            *out_help_or_version = true;
+            return 0;
+        }
+        if (strcmp(a, "--version") == 0) {
+            printf("gnewp (GNew Parallel) 0.1.0 [RCRE %d.%d.%d | %s]\n",
+                   RCRE_VERSION_MAJOR, RCRE_VERSION_MINOR, RCRE_VERSION_PATCH,
+                   rcre_hal.backend_name);
+            *out_help_or_version = true;
+            return 0;
+        }
+        if (strcmp(a, "-j") == 0 || strcmp(a, "--jobs") == 0) {
+            if (++i >= sep_idx) { fprintf(stderr, "gnewp: %s requires an argument\n", a); return -1; }
+            uint64_t v = 0;
+            if (!rcre_slice_parse_u64(rcre_slice_from_cstr(argv[i]), &v)) {
+                fprintf(stderr, "gnewp: invalid job count '%s'\n", argv[i]);
+                return -1;
+            }
+            out_cfg->jobs = (size_t)v;
+        } else if (strncmp(a, "-j", 2) == 0 && a[2] != '\0') {
+            uint64_t v = 0;
+            if (!rcre_slice_parse_u64(rcre_slice_from_cstr(a + 2), &v)) {
+                fprintf(stderr, "gnewp: invalid job count '%s'\n", a);
+                return -1;
+            }
+            out_cfg->jobs = (size_t)v;
+        } else if (strcmp(a, "--cores") == 0 || strncmp(a, "--cores=", 8) == 0) {
+            const char* val = (a[7] == '=') ? (a + 8) : ((++i < sep_idx) ? argv[i] : nullptr);
+            if (!val) { fprintf(stderr, "gnewp: --cores requires perf|eff|all\n"); return -1; }
+            if (strcmp(val, "perf") == 0) out_cfg->core_policy = GNP_CORES_PERF;
+            else if (strcmp(val, "eff") == 0) out_cfg->core_policy = GNP_CORES_EFF;
+            else if (strcmp(val, "all") == 0) out_cfg->core_policy = GNP_CORES_ALL;
+            else { fprintf(stderr, "gnewp: unknown --cores policy '%s'\n", val); return -1; }
+        } else if (strcmp(a, "-k") == 0 || strcmp(a, "--keep-order") == 0) {
+            out_cfg->keep_order = true;
+        } else if (strcmp(a, "-u") == 0 || strcmp(a, "--ungroup") == 0) {
+            out_cfg->keep_order = false;
+        } else if (strcmp(a, "-0") == 0 || strcmp(a, "--null") == 0) {
+            out_cfg->null_delim = true;
+        } else if (strcmp(a, "--pipe") == 0 || strcmp(a, "--pipepart") == 0) {
+            out_cfg->pipe_mode = true;
+        } else if (strcmp(a, "--block") == 0 || strncmp(a, "--block=", 8) == 0) {
+            const char* val = (a[7] == '=') ? (a + 8) : ((++i < sep_idx) ? argv[i] : nullptr);
+            size_t b = 0;
+            if (!val || !parse_byte_size(rcre_slice_from_cstr(val), &b)) {
+                fprintf(stderr, "gnewp: invalid --block size\n");
+                return -1;
+            }
+            out_cfg->block_bytes = b;
+        } else if (strcmp(a, "--recend") == 0) {
+            if (++i >= sep_idx) return -1;
+            out_cfg->rec_end    = rcre_slice_from_cstr(argv[i]);
+            out_cfg->split_mode = GNP_SPLIT_DELIM;
+        } else if (strcmp(a, "--fasta") == 0) {
+            out_cfg->split_mode = GNP_SPLIT_FASTA;
+        } else if (strcmp(a, "--fastq") == 0) {
+            out_cfg->split_mode = GNP_SPLIT_FASTQ;
+        } else if (strcmp(a, "--colsep") == 0) {
+            if (++i >= sep_idx) return -1;
+            if (strcmp(argv[i], "\\t") == 0) {
+                out_cfg->colsep = rcre_slice_from_cstr("\t");
+            } else {
+                out_cfg->colsep = rcre_slice_from_cstr(argv[i]);
+            }
+        } else if (strcmp(a, "--dry-run") == 0) {
+            out_cfg->dry_run = true;
+        } else if (strcmp(a, "--bar") == 0 || strcmp(a, "--eta") == 0) {
+            out_cfg->eta_bar = true;
+        } else if (strcmp(a, "--no-mem-guard") == 0) {
+            out_cfg->mem_guard = false;
+        } else if (strcmp(a, "--shell") == 0) {
+            out_cfg->shell_force = true;
+        } else if (strcmp(a, "--worker") == 0) {
+            out_cfg->worker_mode = true;
+        } else if (strcmp(a, "--gpus") == 0 || strncmp(a, "--gpus=", 7) == 0) {
+            out_cfg->use_gpus = true;
+            if (a[6] == '=') {
+                uint64_t g = 0;
+                if (!rcre_slice_parse_u64(rcre_slice_from_cstr(a + 7), &g)) return -1;
+                out_cfg->gpu_limit = (uint32_t)g;
+            }
+        } else if (strcmp(a, "--vram-per-job") == 0 || strncmp(a, "--vram-per-job=", 15) == 0) {
+            const char* val = (a[14] == '=') ? (a + 15) : ((++i < sep_idx) ? argv[i] : nullptr);
+            size_t bytes = 0;
+            if (!val || !parse_byte_size(rcre_slice_from_cstr(val), &bytes)) {
+                fprintf(stderr, "gnewp: invalid --vram-per-job value\n");
+                return -1;
+            }
+            out_cfg->use_gpus = true;
+            out_cfg->vram_per_job_mb = (bytes + (1024ULL * 1024ULL - 1ULL)) / (1024ULL * 1024ULL);
+        } else if (strcmp(a, "--retries") == 0) {
+            if (++i >= sep_idx) return -1;
+            uint64_t r = 0;
+            if (!rcre_slice_parse_u64(rcre_slice_from_cstr(argv[i]), &r)) return -1;
+            out_cfg->retries = (uint32_t)r;
+        } else if (strcmp(a, "--halt") == 0 || strncmp(a, "--halt=", 7) == 0) {
+            const char* val = (a[6] == '=') ? (a + 7) : ((++i < sep_idx) ? argv[i] : nullptr);
+            if (!val) return -1;
+            if (strncmp(val, "now", 3) == 0) out_cfg->halt_policy = GNP_HALT_NOW_FAIL;
+            else if (strncmp(val, "soon", 4) == 0) out_cfg->halt_policy = GNP_HALT_SOON_FAIL;
+            else out_cfg->halt_policy = GNP_HALT_NEVER;
+        } else if (strcmp(a, "--joblog") == 0) {
+            if (++i >= sep_idx) return -1;
+            out_cfg->joblog_path = argv[i];
+        } else if (strcmp(a, "--resume") == 0) {
+            out_cfg->resume = true;
+        } else if (strcmp(a, "--resume-failed") == 0) {
+            out_cfg->resume_failed = true;
+        } else if (strcmp(a, "--profile") == 0) {
+            if (++i >= sep_idx) return -1;
+            out_cfg->profile_path = argv[i];
+        } else {
+            fprintf(stderr, "gnewp: unrecognized option '%s'\n", a);
+            return -1;
+        }
+        i++;
+    }
+
+    /* Extract command template tokens [i .. sep_idx) */
+    if (i < sep_idx) {
+        size_t ntok = (size_t)(sep_idx - i);
+        out_cfg->cmd_tokens = (RCRE_Slice*)rcre_arena_alloc(arena, ntok * sizeof(RCRE_Slice), 8);
+        if (!out_cfg->cmd_tokens) return -1;
+        out_cfg->num_cmd_tokens = ntok;
+
+        RCRE_StrBuilder joined = rcre_sb_init(arena, 128);
+        for (size_t k = 0; k < ntok; ++k) {
+            RCRE_Slice tok = rcre_slice_from_cstr(argv[i + (int)k]);
+            out_cfg->cmd_tokens[k] = tok;
+            if (k > 0) (void)rcre_sb_append_byte(&joined, ' ');
+            (void)rcre_sb_append_slice(&joined, tok);
+        }
+        out_cfg->raw_cmd_template = rcre_sb_to_slice(&joined);
+    } else if (out_cfg->pipe_mode) {
+        /* Default --pipe command is cat when omitted */
+        out_cfg->cmd_tokens = (RCRE_Slice*)rcre_arena_alloc(arena, sizeof(RCRE_Slice), 8);
+        if (!out_cfg->cmd_tokens) return -1;
+        out_cfg->cmd_tokens[0]    = rcre_slice_from_cstr("cat");
+        out_cfg->num_cmd_tokens   = 1;
+        out_cfg->raw_cmd_template = out_cfg->cmd_tokens[0];
+    }
+
+    /* Parse ::: and :::: input sources */
+    int cur = sep_idx;
+    while (cur < argc) {
+        bool is_file_src = (strcmp(argv[cur], "::::") == 0);
+        cur++;
+        int next_sep = cur;
+        while (next_sep < argc &&
+               strcmp(argv[next_sep], ":::") != 0 &&
+               strcmp(argv[next_sep], "::::") != 0) {
+            next_sep++;
+        }
+
+        if (is_file_src) {
+            for (int f = cur; f < next_sep; ++f) {
+                if (out_cfg->num_sources >= GNP_MAX_INPUT_SOURCES) {
+                    fprintf(stderr, "gnewp: exceeded maximum (%d) input sources\n", GNP_MAX_INPUT_SOURCES);
+                    return -1;
+                }
+                if (load_items_from_file(argv[f], out_cfg->null_delim, arena,
+                                         &out_cfg->sources[out_cfg->num_sources]) != 0) {
+                    return -1;
+                }
+                out_cfg->num_sources++;
+            }
+        } else {
+            if (out_cfg->num_sources >= GNP_MAX_INPUT_SOURCES) {
+                fprintf(stderr, "gnewp: exceeded maximum (%d) input sources\n", GNP_MAX_INPUT_SOURCES);
+                return -1;
+            }
+            size_t cnt = (size_t)(next_sep - cur);
+            RCRE_Slice* items = (RCRE_Slice*)rcre_arena_alloc(arena, (cnt > 0 ? cnt : 1) * sizeof(RCRE_Slice), 8);
+            if (!items) return -1;
+            for (size_t k = 0; k < cnt; ++k) {
+                items[k] = rcre_slice_from_cstr(argv[cur + (int)k]);
+            }
+            out_cfg->sources[out_cfg->num_sources].items = items;
+            out_cfg->sources[out_cfg->num_sources].count = cnt;
+            out_cfg->num_sources++;
+        }
+        cur = next_sep;
+    }
+
+    /* If neither --pipe nor ::: was provided, read arguments from stdin */
+    if (!out_cfg->pipe_mode && out_cfg->num_sources == 0) {
+        if (isatty(STDIN_FILENO)) {
+            fprintf(stderr, "gnewp: no input ::: arguments or stdin stream provided (try --help)\n");
+            return -1;
+        }
+        if (load_items_from_file("-", out_cfg->null_delim, arena, &out_cfg->sources[0]) != 0) {
+            return -1;
+        }
+        out_cfg->num_sources = 1;
+    }
+
+    return 0;
+}

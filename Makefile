@@ -1,0 +1,85 @@
+CC ?= clang
+CFLAGS ?= -std=c2x -Wall -Wextra -Wpedantic -O3 -Iinclude
+SANITIZER_FLAGS ?= -std=c2x -Wall -Wextra -Wpedantic -O1 -g -fsanitize=address,undefined -Iinclude
+
+UNAME_S := $(shell uname -s)
+ifeq ($(UNAME_S),Linux)
+    CFLAGS += -D_GNU_SOURCE
+    SANITIZER_FLAGS += -D_GNU_SOURCE
+    LDFLAGS = -lm -lpthread -ldl
+else
+    LDFLAGS = -lm -lpthread
+endif
+
+CORE_SRCS = src/rcre_impl.c \
+            src/sys/fd.c \
+            src/sys/spawn.c \
+            src/sys/reactor.c \
+            src/gpu/nvml.c \
+            src/stream/template.c \
+            src/stream/pipe_splitter.c \
+            src/log/joblog.c \
+            src/cli/args.c
+
+CORE_OBJS = $(CORE_SRCS:.c=.o)
+MAIN_OBJ  = src/main.o
+BIN       = bin/gnewp
+
+.DEFAULT_GOAL := help
+.PHONY: all sync-rcre test test-sanitizers fuzz bench clean help
+
+all: $(BIN)
+
+sync-rcre:
+	@cp ../rcre/dist/rcre.h include/rcre.h
+	@echo "✅ Synced include/rcre.h from ../rcre/dist/rcre.h"
+
+$(BIN): $(CORE_OBJS) $(MAIN_OBJ)
+	@mkdir -p bin
+	$(CC) $(CFLAGS) $^ $(LDFLAGS) -o $@
+	@echo "✅ Built $@"
+
+%.o: %.c include/gnewp.h include/rcre.h
+	$(CC) $(CFLAGS) -c $< -o $@
+
+bin/test_gnewp: tests/test_gnewp.c $(CORE_OBJS) $(BIN)
+	@mkdir -p bin
+	$(CC) $(CFLAGS) -Itests tests/test_gnewp.c $(CORE_OBJS) $(LDFLAGS) -o $@
+
+test: $(BIN) bin/test_gnewp
+	@bin/test_gnewp
+
+test-sanitizers:
+	@mkdir -p bin
+	@echo "🛡️ Building GNew Parallel & Test Suite with AddressSanitizer + UBSan..."
+	$(CC) $(SANITIZER_FLAGS) $(CORE_SRCS) src/main.c $(LDFLAGS) -o bin/gnewp_asan
+	$(CC) $(SANITIZER_FLAGS) -Itests -DGNEWP_BIN_PATH=\"bin/gnewp_asan\" tests/test_gnewp.c $(CORE_SRCS) $(LDFLAGS) -o bin/test_gnewp_asan
+	@bin/test_gnewp_asan
+	@echo "🎉 Zero Memory Leaks & Zero Undefined Behavior Detected!"
+
+fuzz:
+	@mkdir -p bin
+	@echo "🔥 Running 25,000-Iteration Adversarial Template & SIMD Stream Fuzzer (ASan + UBSan)..."
+	$(CC) $(SANITIZER_FLAGS) tests/fuzz_parsers.c $(CORE_SRCS) $(LDFLAGS) -o bin/fuzz_parsers_asan
+	@bin/fuzz_parsers_asan
+	@echo "✅ Adversarial Fuzz Gate Passed!"
+
+bench: $(BIN)
+	@bash benchmarks/bench_vs_gnu.sh
+
+clean:
+	rm -rf bin src/*.o src/sys/*.o src/gpu/*.o src/stream/*.o src/log/*.o src/cli/*.o
+	@echo "🧹 Cleaned build artifacts"
+
+help:
+	@echo "=================================================================="
+	@echo "  GNew Parallel (gnewp) — C23 + RCRE Task & Stream Engine         "
+	@echo "=================================================================="
+	@echo "  make all              Build optimized bin/gnewp binary"
+	@echo "  make sync-rcre        Sync amalgamated include/rcre.h from ../rcre"
+	@echo "  make test             Run unit & end-to-end integration tests"
+	@echo "  make test-sanitizers  Run full suite under Clang ASan + UBSan"
+	@echo "  make fuzz             Run 25k-iteration adversarial parser fuzzer"
+	@echo "  make bench            Benchmark bin/gnewp vs Perl GNU Parallel"
+	@echo "  make clean            Remove compiled objects and binaries"
+	@echo "=================================================================="

@@ -1,0 +1,12 @@
+# Build artifacts & sanitizer debug symbols
+bin/
+*.o
+*.dSYM/
+
+# Profiling & benchmark scratch outputs
+*.trace.json
+*.prof.html
+/tmp/
+
+# OS metadata
+.DS_Store
