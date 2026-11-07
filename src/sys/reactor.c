@@ -128,6 +128,12 @@ typedef enum {
 } EventKind;
 
 typedef struct {
+    RCRE_Slice payload;
+    size_t     head_len;
+    size_t     item_count;
+} WorkerBatch;
+
+typedef struct {
     uint32_t    slot_id;        /* 1-based slot number {%} */
     bool        busy;
     pid_t       pid;
@@ -138,25 +144,33 @@ typedef struct {
     uint64_t    start_mono_ns;
     uint64_t    start_cycles;
 
-    /* Saved argument slices for retries & joblog */
-    RCRE_Slice  saved_args[GNP_MAX_INPUT_SOURCES];
+    /* Saved argument slices for retries & joblog (unlimited columns) */
+    RCRE_Slice* saved_args;
+    size_t      saved_args_cap;
     size_t      num_saved_args;
     char        cmd_summary[256];
     size_t      cmd_summary_len;
 
     /* Pipe input state (--pipe or --worker) */
     GNP_Fd         in_w;
-    const uint8_t* in_ptr;      /* Zero-copy mmap pointer or owned_in_buf */
+    GNP_Fd         in_r_probe;  /* Read-end probe kept in --worker mode to detect unread stdin */
+    const uint8_t* in_ptr;      /* Zero-copy mmap/arena pointer or owned_in_buf                */
     uint8_t*       owned_in_buf;
     size_t         owned_in_cap;
     size_t         in_len;
+    size_t         in_head_len;
     size_t         in_written;
+    size_t         worker_items_assigned;
+    bool           in_tail_unlocked;
+    bool           in_watching;
+    bool           in_delivery_partial;
 
     /* Output capture pipes */
     GNP_Fd      out_r;
     GNP_Fd      err_r;
     CaptureBuf  out_cap;
     CaptureBuf  err_cap;
+    bool        io_error;
 
     bool        proc_exited;
     bool        out_eof;
@@ -185,9 +199,12 @@ typedef struct {
     bool              use_shell;
     bool              auto_append_arg;
 
-    /* Argument Cartesian iterator */
+    /* Argument Cartesian iterator & persistent worker batches */
     size_t            cart_indices[GNP_MAX_INPUT_SOURCES];
     size_t            total_arg_jobs;
+    WorkerBatch*      worker_batches;
+    size_t            num_worker_batches;
+    size_t            next_worker_batch;
     bool              inputs_exhausted;
     uint64_t          next_seq;
 
@@ -198,6 +215,9 @@ typedef struct {
     /* Termination & exit status tracking */
     bool              stop_dispatch;
     bool              abort_now;
+    bool              halt_triggered;
+    int               halt_exit_code;
+    int               term_signal_received;
     int               failed_jobs;
     uint64_t          completed_jobs;
 
@@ -234,6 +254,19 @@ static int reactor_watch_fd(EngineState* st, int raw_fd, bool write_ev, EventKin
 #endif
 }
 
+static void reactor_unwatch_fd(EngineState* st, int raw_fd, bool write_ev) {
+    if (raw_fd < 0) return;
+#if defined(GNP_USE_KQUEUE)
+    struct kevent kev;
+    int16_t filt = write_ev ? EVFILT_WRITE : EVFILT_READ;
+    EV_SET(&kev, (uintptr_t)raw_fd, filt, EV_DELETE, 0, 0, nullptr);
+    (void)kevent(st->reactor_fd.raw, &kev, 1, nullptr, 0, nullptr);
+#elif defined(GNP_USE_EPOLL)
+    (void)write_ev;
+    (void)epoll_ctl(st->reactor_fd.raw, EPOLL_CTL_DEL, raw_fd, nullptr);
+#endif
+}
+
 static void reactor_watch_proc(EngineState* st, pid_t pid, uint32_t slot_idx) {
 #if defined(GNP_USE_KQUEUE)
     if (pid <= 0) return;
@@ -266,7 +299,13 @@ static void drain_capture_pipe(EngineState* st, JobSlot* slot, bool is_stderr) {
     while (true) {
         ssize_t n = read(pfd->raw, st->io_scratch, sizeof(st->io_scratch));
         if (n > 0) {
-            (void)cap_append(cap, st->io_scratch, (size_t)n);
+            if (cap_append(cap, st->io_scratch, (size_t)n) != 0) {
+                if (!slot->io_error) {
+                    slot->io_error = true;
+                    fprintf(stderr, "gnewp: error: failed to buffer/spill output for seq %llu: %s\n",
+                            (unsigned long long)slot->seq, strerror(errno));
+                }
+            }
             if (st->prof) {
                 rcre_prof_io_record(st->prof, false, (uint64_t)n);
             }
@@ -284,11 +323,14 @@ static void drain_capture_pipe(EngineState* st, JobSlot* slot, bool is_stderr) {
     }
 }
 
-static void pump_slot_stdin(EngineState* st, JobSlot* slot) {
+static void pump_slot_stdin(EngineState* st, uint32_t slot_idx) {
+    JobSlot* slot = &st->slots[slot_idx];
     if (!gnp_fd_valid(slot->in_w)) return;
 
-    while (slot->in_written < slot->in_len) {
-        size_t rem = slot->in_len - slot->in_written;
+    size_t limit = slot->in_tail_unlocked ? slot->in_len : slot->in_head_len;
+
+    while (slot->in_written < limit) {
+        size_t rem = limit - slot->in_written;
         ssize_t w = write(slot->in_w.raw, slot->in_ptr + slot->in_written, rem);
         if (w > 0) {
             slot->in_written += (size_t)w;
@@ -297,18 +339,51 @@ static void pump_slot_stdin(EngineState* st, JobSlot* slot) {
             }
         } else if (w < 0) {
             if (errno == EINTR) continue;
-            if (errno == EAGAIN || errno == EWOULDBLOCK) return;
-            /* EPIPE or child closed stdin early -> close our write end cleanly */
-            slot->in_written = slot->in_len;
-            break;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                if (!slot->in_watching) {
+                    if (reactor_watch_fd(st, slot->in_w.raw, true, EV_TAG_SLOT_IN, slot_idx) == 0) {
+                        slot->in_watching = true;
+                    }
+                }
+                return;
+            }
+            /* EPIPE or child closed stdin before receiving full payload */
+            slot->in_delivery_partial = true;
+            slot->in_watching         = false;
+            gnp_fd_close(&slot->in_w);
+            return;
         } else {
             break;
         }
     }
 
     if (slot->in_written >= slot->in_len) {
+        slot->in_watching = false;
         gnp_fd_close(&slot->in_w);
+    } else if (slot->in_watching) {
+        /* Reached Phase 1 head_len boundary; pause write readiness until child drains head */
+        reactor_unwatch_fd(st, slot->in_w.raw, true);
+        slot->in_watching = false;
     }
+}
+
+static bool advance_worker_stdin_handshakes(EngineState* st) {
+    if (!st->cfg->worker_mode) return false;
+    bool waiting = false;
+    for (uint32_t i = 0; i < (uint32_t)st->num_slots; ++i) {
+        JobSlot* slot = &st->slots[i];
+        if (!slot->busy || slot->proc_exited || !gnp_fd_valid(slot->in_w)) continue;
+        if (!slot->in_tail_unlocked && slot->in_written >= slot->in_head_len) {
+            size_t unread = 0;
+            if (gnp_fd_unread_bytes(slot->in_r_probe, &unread) == 0 && unread == 0) {
+                slot->in_tail_unlocked = true;
+                pump_slot_stdin(st, i);
+            } else {
+                waiting = true;
+            }
+        }
+    }
+    return waiting;
 }
 
 /* ========================================================================= */
@@ -403,6 +478,33 @@ static void commit_slot_output(EngineState* st, JobSlot* slot) {
 /* Job Launch & Retry Logic                                                  */
 /* ========================================================================= */
 
+static void record_failure_policy(EngineState* st, int job_exit_code, RCRE_Slice cmd_display) {
+    if (st->failed_jobs < 254) {
+        st->failed_jobs++;
+    }
+    if (st->cfg->halt_policy != GNP_HALT_NEVER) {
+        if (!st->halt_triggered) {
+            st->halt_triggered = true;
+            st->halt_exit_code = (job_exit_code != 0) ? job_exit_code : 1;
+            if (cmd_display.len > 0 && cmd_display.data) {
+                fprintf(stderr, "gnewp: This job failed:\n%.*s\n",
+                        (int)cmd_display.len, (const char*)cmd_display.data);
+            }
+        }
+        if (st->cfg->halt_policy == GNP_HALT_SOON_FAIL) {
+            st->stop_dispatch = true;
+        } else if (st->cfg->halt_policy == GNP_HALT_NOW_FAIL) {
+            st->stop_dispatch = true;
+            st->abort_now     = true;
+            for (size_t i = 0; i < st->num_slots; ++i) {
+                if (st->slots[i].busy && st->slots[i].pid > 0) {
+                    (void)kill(st->slots[i].pid, SIGTERM);
+                }
+            }
+        }
+    }
+}
+
 static int launch_on_slot(EngineState* st,
                           uint32_t slot_idx,
                           uint64_t seq,
@@ -411,7 +513,9 @@ static int launch_on_slot(EngineState* st,
                           size_t num_args,
                           const uint8_t* pipe_data,
                           size_t pipe_len,
+                          size_t pipe_head_len,
                           bool pipe_is_zero_copy,
+                          size_t worker_items,
                           int32_t gpu_idx) {
     JobSlot* slot = &st->slots[slot_idx];
     RCRE_ArenaTemp tmp = rcre_arena_temp_begin(st->scratch_arena);
@@ -503,7 +607,7 @@ static int launch_on_slot(EngineState* st,
         return -1;
     }
 
-    bool has_stdin_payload = (pipe_data != nullptr && pipe_len > 0) || st->cfg->pipe_mode;
+    bool has_stdin_payload = (pipe_data != nullptr && pipe_len > 0) || st->cfg->pipe_mode || (worker_items > 0);
     if (has_stdin_payload) {
         if (gnp_pipe_open(&in_r, &in_w, false, true) != 0) {
             gnp_fd_close(&out_r); gnp_fd_close(&out_w);
@@ -526,10 +630,12 @@ static int launch_on_slot(EngineState* st,
     pid_t child_pid = -1;
     int rc = gnp_spawn_process(&spec, st->scratch_arena, &child_pid);
 
-    /* Always close child-side pipe ends in parent immediately */
+    /* Close child-side write pipes in parent; keep in_r as FD_CLOEXEC probe ONLY in --worker mode */
     gnp_fd_close(&out_w);
     gnp_fd_close(&err_w);
-    gnp_fd_close(&in_r);
+    if (rc != 0 || worker_items == 0) {
+        gnp_fd_close(&in_r);
+    }
 
     if (rc != 0) {
         fprintf(stderr, "gnewp: failed to spawn '%.*s': %s\n",
@@ -537,33 +643,45 @@ static int launch_on_slot(EngineState* st,
         gnp_fd_close(&out_r);
         gnp_fd_close(&err_r);
         gnp_fd_close(&in_w);
-        if (gpu_idx >= 0) {
-            gnp_gpu_release(st->gpu_mgr, gpu_idx, rcre_prof_now_ns());
-        }
-        st->failed_jobs++;
         rcre_arena_temp_end(tmp);
         return -1;
     }
 
-    slot->busy          = true;
-    slot->pid           = child_pid;
-    slot->seq           = seq;
-    slot->attempt       = attempt;
-    slot->gpu_idx       = gpu_idx;
-    slot->start_epoch   = wall_epoch_seconds();
-    slot->start_mono_ns = rcre_prof_now_ns();
-    slot->start_cycles  = rcre_prof_cycles();
-    slot->proc_exited   = false;
-    slot->out_eof       = false;
-    slot->err_eof       = false;
-    slot->exit_code     = 0;
-    slot->term_sig      = 0;
-    slot->out_r         = out_r;
-    slot->err_r         = err_r;
+    gnp_fd_close(&slot->in_r_probe);
+
+    slot->busy                  = true;
+    slot->pid                   = child_pid;
+    slot->seq                   = seq;
+    slot->attempt               = attempt;
+    slot->gpu_idx               = gpu_idx;
+    slot->start_epoch           = wall_epoch_seconds();
+    slot->start_mono_ns         = rcre_prof_now_ns();
+    slot->start_cycles          = rcre_prof_cycles();
+    slot->proc_exited           = false;
+    slot->out_eof               = false;
+    slot->err_eof               = false;
+    slot->io_error              = false;
+    slot->exit_code             = 0;
+    slot->term_sig              = 0;
+    slot->out_r                 = out_r;
+    slot->err_r                 = err_r;
+    slot->in_r_probe            = (worker_items > 0) ? in_r : GNP_FD_INVALID;
+    slot->worker_items_assigned = worker_items;
+    slot->in_watching           = false;
+    slot->in_delivery_partial   = false;
     cap_reset(&slot->out_cap);
     cap_reset(&slot->err_cap);
 
-    slot->num_saved_args = (num_args <= GNP_MAX_INPUT_SOURCES) ? num_args : GNP_MAX_INPUT_SOURCES;
+    if (num_args > slot->saved_args_cap) {
+        size_t ncap = (slot->saved_args_cap == 0) ? 16 : slot->saved_args_cap;
+        while (ncap < num_args) ncap *= 2;
+        RCRE_Slice* grown = (RCRE_Slice*)realloc(slot->saved_args, ncap * sizeof(RCRE_Slice));
+        if (grown) {
+            slot->saved_args     = grown;
+            slot->saved_args_cap = ncap;
+        }
+    }
+    slot->num_saved_args = (num_args <= slot->saved_args_cap) ? num_args : slot->saved_args_cap;
     for (size_t a = 0; a < slot->num_saved_args; ++a) {
         slot->saved_args[a] = args[a];
     }
@@ -581,17 +699,18 @@ static int launch_on_slot(EngineState* st,
     reactor_watch_proc(st, child_pid, slot_idx);
 
     if (has_stdin_payload) {
-        slot->in_w       = in_w;
-        slot->in_len     = pipe_len;
-        slot->in_written = 0;
+        size_t hlen = (pipe_head_len > 0 && pipe_head_len <= pipe_len) ? pipe_head_len : pipe_len;
+        slot->in_w             = in_w;
+        slot->in_len           = pipe_len;
+        slot->in_head_len      = hlen;
+        slot->in_written       = 0;
+        slot->in_tail_unlocked = (hlen >= pipe_len);
+
         if (pipe_len == 0) {
             gnp_fd_close(&slot->in_w);
         } else if (pipe_is_zero_copy) {
             slot->in_ptr = pipe_data;
-            pump_slot_stdin(st, slot);
-            if (gnp_fd_valid(slot->in_w)) {
-                (void)reactor_watch_fd(st, slot->in_w.raw, true, EV_TAG_SLOT_IN, slot_idx);
-            }
+            pump_slot_stdin(st, slot_idx);
         } else {
             if (slot->owned_in_cap < pipe_len) {
                 uint8_t* nb = (uint8_t*)realloc(slot->owned_in_buf, pipe_len);
@@ -603,11 +722,9 @@ static int launch_on_slot(EngineState* st,
             if (slot->owned_in_buf && slot->owned_in_cap >= pipe_len) {
                 memcpy(slot->owned_in_buf, pipe_data, pipe_len);
                 slot->in_ptr = slot->owned_in_buf;
-                pump_slot_stdin(st, slot);
-                if (gnp_fd_valid(slot->in_w)) {
-                    (void)reactor_watch_fd(st, slot->in_w.raw, true, EV_TAG_SLOT_IN, slot_idx);
-                }
+                pump_slot_stdin(st, slot_idx);
             } else {
+                slot->in_delivery_partial = true;
                 gnp_fd_close(&slot->in_w);
             }
         }
@@ -618,8 +735,14 @@ static int launch_on_slot(EngineState* st,
     return 0;
 }
 
-static bool fetch_next_arg_tuple(EngineState* st, RCRE_Slice* out_args, size_t* out_nargs) {
+static bool fetch_next_arg_tuple(EngineState* st,
+                                 RCRE_Arena* scratch,
+                                 const RCRE_Slice** out_args,
+                                 size_t* out_nargs) {
     const GNP_Config* cfg = st->cfg;
+    *out_args  = nullptr;
+    *out_nargs = 0;
+
     if (st->inputs_exhausted || cfg->num_sources == 0) {
         return false;
     }
@@ -633,11 +756,18 @@ static bool fetch_next_arg_tuple(EngineState* st, RCRE_Slice* out_args, size_t* 
 
     if (cfg->num_sources == 1 && cfg->colsep.len > 0) {
         RCRE_Slice raw_line = cfg->sources[0].items[st->cart_indices[0]];
-        *out_nargs = gnp_colsep_split(raw_line, cfg->colsep, out_args, GNP_MAX_INPUT_SOURCES);
+        size_t ncols = 0;
+        RCRE_Slice* cols = gnp_colsep_split_arena(raw_line, cfg->colsep, scratch, &ncols);
+        if (!cols) return false;
+        *out_args  = cols;
+        *out_nargs = ncols;
     } else {
+        RCRE_Slice* tuple = (RCRE_Slice*)rcre_arena_alloc(scratch, cfg->num_sources * sizeof(RCRE_Slice), 8);
+        if (!tuple) return false;
         for (size_t s = 0; s < cfg->num_sources; ++s) {
-            out_args[s] = cfg->sources[s].items[st->cart_indices[s]];
+            tuple[s] = cfg->sources[s].items[st->cart_indices[s]];
         }
+        *out_args  = tuple;
         *out_nargs = cfg->num_sources;
     }
 
@@ -654,6 +784,20 @@ static bool fetch_next_arg_tuple(EngineState* st, RCRE_Slice* out_args, size_t* 
 
     st->inputs_exhausted = true;
     return true;
+}
+
+static void handle_spawn_failure(EngineState* st, uint64_t seq, int32_t gpu_idx) {
+    if (gpu_idx >= 0) {
+        gnp_gpu_release(st->gpu_mgr, gpu_idx, rcre_prof_now_ns());
+    }
+    (void)gnp_joblog_record(st->joblog, seq, wall_epoch_seconds(), 0.0, 0, 0, 127, 0,
+                            st->cfg->raw_cmd_template);
+    if (st->cfg->keep_order && seq == st->next_commit_seq) {
+        st->next_commit_seq++;
+        flush_ordered_ready(st);
+    }
+    st->completed_jobs++;
+    record_failure_policy(st, 127, st->cfg->raw_cmd_template);
 }
 
 static void dispatch_available_slots(EngineState* st) {
@@ -701,13 +845,19 @@ static void dispatch_available_slots(EngineState* st) {
                 continue;
             }
             bool is_zc = gnp_pipe_reader_is_zero_copy(st->pipe_reader);
-            (void)launch_on_slot(st, free_idx, seq, 0, nullptr, 0, chunk.data, chunk.len, is_zc, gpu_idx);
-        } else {
-            RCRE_Slice tuple[GNP_MAX_INPUT_SOURCES];
-            size_t nargs = 0;
-            if (!fetch_next_arg_tuple(st, tuple, &nargs)) {
+            if (launch_on_slot(st, free_idx, seq, 0, nullptr, 0,
+                               chunk.data, chunk.len, chunk.len, is_zc, 0, gpu_idx) != 0) {
+                handle_spawn_failure(st, seq, gpu_idx);
+            }
+        } else if (st->cfg->worker_mode) {
+            if (st->next_worker_batch >= st->num_worker_batches) {
+                st->inputs_exhausted = true;
                 if (gpu_idx >= 0) gnp_gpu_release(st->gpu_mgr, gpu_idx, rcre_prof_now_ns());
                 break;
+            }
+            const WorkerBatch* wb = &st->worker_batches[st->next_worker_batch++];
+            if (st->next_worker_batch >= st->num_worker_batches) {
+                st->inputs_exhausted = true;
             }
             uint64_t seq = st->next_seq++;
             if (gnp_joblog_should_skip(st->joblog, seq)) {
@@ -718,7 +868,36 @@ static void dispatch_available_slots(EngineState* st) {
                 }
                 continue;
             }
-            (void)launch_on_slot(st, free_idx, seq, 0, tuple, nargs, nullptr, 0, false, gpu_idx);
+            if (launch_on_slot(st, free_idx, seq, 0, nullptr, 0,
+                               wb->payload.data, wb->payload.len, wb->head_len,
+                               true, wb->item_count, gpu_idx) != 0) {
+                handle_spawn_failure(st, seq, gpu_idx);
+            }
+        } else {
+            RCRE_ArenaTemp arg_tmp = rcre_arena_temp_begin(st->scratch_arena);
+            const RCRE_Slice* tuple = nullptr;
+            size_t nargs = 0;
+            if (!fetch_next_arg_tuple(st, st->scratch_arena, &tuple, &nargs)) {
+                rcre_arena_temp_end(arg_tmp);
+                if (gpu_idx >= 0) gnp_gpu_release(st->gpu_mgr, gpu_idx, rcre_prof_now_ns());
+                break;
+            }
+            uint64_t seq = st->next_seq++;
+            if (gnp_joblog_should_skip(st->joblog, seq)) {
+                rcre_arena_temp_end(arg_tmp);
+                if (gpu_idx >= 0) gnp_gpu_release(st->gpu_mgr, gpu_idx, rcre_prof_now_ns());
+                if (st->cfg->keep_order && seq == st->next_commit_seq) {
+                    st->next_commit_seq++;
+                    flush_ordered_ready(st);
+                }
+                continue;
+            }
+            int lrc = launch_on_slot(st, free_idx, seq, 0, tuple, nargs,
+                                     nullptr, 0, 0, false, 0, gpu_idx);
+            rcre_arena_temp_end(arg_tmp);
+            if (lrc != 0) {
+                handle_spawn_failure(st, seq, gpu_idx);
+            }
         }
     }
 }
@@ -737,28 +916,70 @@ static void try_finalize_slot(EngineState* st, uint32_t slot_idx) {
     double runtime_s = (now_ns > slot->start_mono_ns)
                        ? ((double)(now_ns - slot->start_mono_ns) * 1e-9) : 0.0;
 
+    size_t leftover_stdin = 0;
+    if (gnp_fd_valid(slot->in_r_probe)) {
+        (void)gnp_fd_unread_bytes(slot->in_r_probe, &leftover_stdin);
+    }
+
+    slot->in_watching = false;
     gnp_fd_close(&slot->in_w);
+    gnp_fd_close(&slot->in_r_probe);
     gnp_fd_close(&slot->out_r);
     gnp_fd_close(&slot->err_r);
 
+    if (st->cfg->worker_mode && !st->cfg->dry_run && slot->worker_items_assigned > 0) {
+        if (slot->in_delivery_partial || slot->in_written < slot->in_len || leftover_stdin > 0) {
+            fprintf(stderr,
+                    "gnewp: error: --worker slot %u (seq %llu) exited before draining stdin to EOF "
+                    "(%zu/%zu bytes delivered, %zu bytes unread)\n",
+                    slot->slot_id, (unsigned long long)slot->seq,
+                    slot->in_written, slot->in_len, leftover_stdin);
+            if (slot->exit_code == 0) {
+                slot->exit_code = 1;
+            }
+        }
+    }
+
+    if (slot->io_error && slot->exit_code == 0) {
+        slot->exit_code = 1;
+    }
+
     bool failed = (slot->exit_code != 0 || slot->term_sig != 0);
 
-    /* Retry failed non-pipe job if --retries > attempt and not halting */
-    if (failed && !st->abort_now && !st->cfg->pipe_mode && slot->attempt < st->cfg->retries) {
+    /* Retry failed non-pipe, non-worker job if --retries > attempt and not halting */
+    if (failed && !st->abort_now && !st->cfg->pipe_mode && !st->cfg->worker_mode &&
+        slot->attempt < st->cfg->retries) {
         uint32_t next_attempt = slot->attempt + 1;
         uint64_t seq          = slot->seq;
         int32_t  held_gpu     = slot->gpu_idx;
         size_t   nargs        = slot->num_saved_args;
-        RCRE_Slice saved[GNP_MAX_INPUT_SOURCES];
-        for (size_t a = 0; a < nargs; ++a) saved[a] = slot->saved_args[a];
 
-        cap_reset(&slot->out_cap);
-        cap_reset(&slot->err_cap);
-        slot->busy = false;
-        st->active_count--;
+        RCRE_ArenaTemp retry_tmp = rcre_arena_temp_begin(st->scratch_arena);
+        RCRE_Slice* saved = nullptr;
+        if (nargs > 0) {
+            saved = (RCRE_Slice*)rcre_arena_alloc(st->scratch_arena, nargs * sizeof(RCRE_Slice), 8);
+            if (saved) {
+                memcpy(saved, slot->saved_args, nargs * sizeof(RCRE_Slice));
+            }
+        }
 
-        if (launch_on_slot(st, slot_idx, seq, next_attempt, saved, nargs, nullptr, 0, false, held_gpu) == 0) {
-            return;
+        if (nargs == 0 || saved != nullptr) {
+            cap_reset(&slot->out_cap);
+            cap_reset(&slot->err_cap);
+            slot->busy    = false;
+            slot->gpu_idx = -1;
+            st->active_count--;
+
+            int lrc = launch_on_slot(st, slot_idx, seq, next_attempt, saved, nargs,
+                                     nullptr, 0, 0, false, 0, held_gpu);
+            rcre_arena_temp_end(retry_tmp);
+            if (lrc == 0) {
+                return;
+            }
+            /* Retry spawn failed: restore held_gpu so finalization below releases it once */
+            slot->gpu_idx = held_gpu;
+        } else {
+            rcre_arena_temp_end(retry_tmp);
         }
     }
 
@@ -790,9 +1011,11 @@ static void try_finalize_slot(EngineState* st, uint32_t slot_idx) {
 
     commit_slot_output(st, slot);
 
-    slot->busy = false;
-    slot->pid  = -1;
-    st->active_count--;
+    if (slot->busy) {
+        slot->busy = false;
+        st->active_count--;
+    }
+    slot->pid = -1;
     st->completed_jobs++;
 
     if (st->cfg->eta_bar && st->total_arg_jobs > 0) {
@@ -801,18 +1024,8 @@ static void try_finalize_slot(EngineState* st, uint32_t slot_idx) {
     }
 
     if (failed) {
-        if (st->failed_jobs < 254) st->failed_jobs++;
-        if (st->cfg->halt_policy == GNP_HALT_SOON_FAIL) {
-            st->stop_dispatch = true;
-        } else if (st->cfg->halt_policy == GNP_HALT_NOW_FAIL) {
-            st->stop_dispatch = true;
-            st->abort_now     = true;
-            for (size_t i = 0; i < st->num_slots; ++i) {
-                if (st->slots[i].busy && st->slots[i].pid > 0) {
-                    (void)kill(st->slots[i].pid, SIGTERM);
-                }
-            }
-        }
+        record_failure_policy(st, slot->exit_code,
+                              rcre_slice_from_parts(slot->cmd_summary, slot->cmd_summary_len));
     }
 }
 
@@ -850,6 +1063,9 @@ static void drain_signal_pipe(EngineState* st) {
         for (ssize_t i = 0; i < n; ++i) {
             int sig = (int)sigbuf[i];
             if (sig == SIGINT || sig == SIGTERM) {
+                if (st->term_signal_received == 0) {
+                    st->term_signal_received = sig;
+                }
                 st->stop_dispatch = true;
                 st->abort_now     = true;
                 for (size_t k = 0; k < st->num_slots; ++k) {
@@ -864,46 +1080,67 @@ static void drain_signal_pipe(EngineState* st) {
 }
 
 /* ========================================================================= */
-/* Persistent --worker Stream Mode                                           */
+/* Persistent --worker Stream Batch Partitioner                              */
 /* ========================================================================= */
 
-static int run_persistent_workers(EngineState* st) {
-    /* Spawn up to num_slots long-lived worker processes, round-robin feeding input lines */
+static int prepare_persistent_workers(EngineState* st) {
     size_t workers = st->num_slots;
     if (st->total_arg_jobs > 0 && st->total_arg_jobs < workers) {
         workers = st->total_arg_jobs;
     }
-    if (workers == 0) return 0;
+    if (workers == 0) {
+        st->inputs_exhausted = true;
+        return 0;
+    }
 
-    /* Concatenate partitioned lines per worker upfront so non-blocking reactor feeds all */
     RCRE_StrBuilder* feeds = (RCRE_StrBuilder*)rcre_arena_alloc(st->perm_arena, workers * sizeof(RCRE_StrBuilder), 8);
-    if (!feeds) return -1;
+    size_t* last_start     = (size_t*)rcre_arena_alloc(st->perm_arena, workers * sizeof(size_t), 8);
+    size_t* counts         = (size_t*)rcre_arena_alloc(st->perm_arena, workers * sizeof(size_t), 8);
+    WorkerBatch* batches   = (WorkerBatch*)rcre_arena_alloc(st->perm_arena, workers * sizeof(WorkerBatch), 8);
+    if (!feeds || !last_start || !counts || !batches) return -1;
+
     for (size_t w = 0; w < workers; ++w) {
-        feeds[w] = rcre_sb_init(st->perm_arena, 1024);
+        feeds[w]      = rcre_sb_init(st->perm_arena, 1024);
+        last_start[w] = 0;
+        counts[w]     = 0;
     }
 
     size_t rr = 0;
-    RCRE_Slice tuple[GNP_MAX_INPUT_SOURCES];
-    size_t nargs = 0;
-    while (fetch_next_arg_tuple(st, tuple, &nargs)) {
+    while (true) {
+        RCRE_ArenaTemp arg_tmp = rcre_arena_temp_begin(st->scratch_arena);
+        const RCRE_Slice* tuple = nullptr;
+        size_t nargs = 0;
+        if (!fetch_next_arg_tuple(st, st->scratch_arena, &tuple, &nargs)) {
+            rcre_arena_temp_end(arg_tmp);
+            break;
+        }
+        last_start[rr] = feeds[rr].len;
         for (size_t a = 0; a < nargs; ++a) {
             if (a > 0) (void)rcre_sb_append_byte(&feeds[rr], '\t');
             (void)rcre_sb_append_slice(&feeds[rr], tuple[a]);
         }
         (void)rcre_sb_append_byte(&feeds[rr], '\n');
+        counts[rr]++;
         rr = (rr + 1) % workers;
+        rcre_arena_temp_end(arg_tmp);
     }
 
-    st->inputs_exhausted = true;
-    for (uint32_t w = 0; w < (uint32_t)workers; ++w) {
-        RCRE_Slice payload = rcre_sb_to_slice(&feeds[w]);
-        if (payload.len == 0) continue;
-        int32_t gpu_idx = -1;
-        if (st->cfg->use_gpus && gnp_gpu_count(st->gpu_mgr) > 0) {
-            gpu_idx = (int32_t)(w % gnp_gpu_count(st->gpu_mgr));
-        }
-        (void)launch_on_slot(st, w, (uint64_t)(w + 1), 0, nullptr, 0, payload.data, payload.len, true, gpu_idx);
+    size_t nbatches = 0;
+    for (size_t w = 0; w < workers; ++w) {
+        if (counts[w] == 0) continue;
+        RCRE_Slice p = rcre_sb_to_slice(&feeds[w]);
+        batches[nbatches++] = (WorkerBatch){
+            .payload    = p,
+            .head_len   = (counts[w] >= 2) ? last_start[w] : p.len,
+            .item_count = counts[w]
+        };
     }
+
+    st->worker_batches     = batches;
+    st->num_worker_batches = nbatches;
+    st->next_worker_batch  = 0;
+    st->total_arg_jobs     = nbatches;
+    st->inputs_exhausted   = (nbatches == 0);
     return 0;
 }
 
@@ -954,9 +1191,13 @@ int gnp_engine_run(const GNP_Config* cfg,
     if (st->num_slots == 0) st->num_slots = 1;
 
     /* Determine shell-bypass eligibility & implicit {} append rule */
-    st->use_shell = cfg->shell_force || gnp_template_needs_shell(cfg->raw_cmd_template);
-    bool has_brace = (rcre_slice_find_byte(cfg->raw_cmd_template, '{') != RCRE_NPOS);
-    st->auto_append_arg = (!cfg->pipe_mode && !cfg->worker_mode && cfg->num_cmd_tokens > 0 && !has_brace);
+    st->use_shell = cfg->shell_force || gnp_tokens_need_shell(cfg->cmd_tokens, cfg->num_cmd_tokens);
+    bool has_arg_ref = false;
+    bool has_any_ph  = gnp_template_has_placeholder(cfg->raw_cmd_template, &has_arg_ref);
+    st->auto_append_arg = (!cfg->pipe_mode && !cfg->worker_mode && cfg->num_cmd_tokens > 0 && !has_any_ph);
+    if (!cfg->pipe_mode && !cfg->worker_mode && cfg->num_sources > 0 && has_any_ph && !has_arg_ref) {
+        fprintf(stderr, "gnewp: warning: command template uses {#}/{%%}/{gpu} without {}/{N}; input arguments are not auto-appended\n");
+    }
 
     if (!cfg->pipe_mode && cfg->num_sources > 0) {
         size_t prod = 1;
@@ -1009,6 +1250,7 @@ int gnp_engine_run(const GNP_Config* cfg,
         st->slots[i].pid              = -1;
         st->slots[i].gpu_idx          = -1;
         st->slots[i].in_w             = GNP_FD_INVALID;
+        st->slots[i].in_r_probe       = GNP_FD_INVALID;
         st->slots[i].out_r            = GNP_FD_INVALID;
         st->slots[i].err_r            = GNP_FD_INVALID;
         st->slots[i].out_cap.slab     = slab_pool + (i * 2 + 0) * GNP_SLOT_RING_BYTES;
@@ -1050,12 +1292,25 @@ int gnp_engine_run(const GNP_Config* cfg,
 
     (void)reactor_watch_fd(st, st->sig_r.raw, false, EV_TAG_SIGPIPE, 0);
 
-    /* Prime initial batch */
+    /* Partition persistent --worker streams if requested, then prime initial slots */
     if (cfg->worker_mode && !cfg->pipe_mode) {
-        (void)run_persistent_workers(st);
-    } else {
-        dispatch_available_slots(st);
+        if (prepare_persistent_workers(st) != 0) {
+            s_sig_pipe_w = -1;
+            (void)sigaction(SIGCHLD, &old_chld, nullptr);
+            (void)sigaction(SIGINT,  &old_int,  nullptr);
+            (void)sigaction(SIGTERM, &old_term, nullptr);
+            gnp_fd_close(&st->sig_r);
+            gnp_fd_close(&st->sig_w);
+            gnp_fd_close(&st->reactor_fd);
+            free(slab_pool);
+            gnp_pipe_reader_close(st->pipe_reader);
+            gnp_joblog_close(st->joblog);
+            rcre_arena_destroy(st->scratch_arena);
+            gnp_gpu_shutdown(st->gpu_mgr);
+            return -1;
+        }
     }
+    dispatch_available_slots(st);
 
     /* Main single-threaded reactor loop */
     while (st->active_count > 0 || (!st->stop_dispatch && !st->inputs_exhausted)) {
@@ -1064,9 +1319,14 @@ int gnp_engine_run(const GNP_Config* cfg,
             break;
         }
 
+        bool fast_handshake_poll = advance_worker_stdin_handshakes(st);
+
 #if defined(GNP_USE_KQUEUE)
         struct kevent events[128];
-        struct timespec timeout = { .tv_sec = 0, .tv_nsec = 50 * 1000 * 1000 }; /* 50ms periodic pressure/VRAM recheck */
+        struct timespec timeout = {
+            .tv_sec  = 0,
+            .tv_nsec = (fast_handshake_poll ? 1 : 50) * 1000 * 1000
+        };
         int nev = kevent(st->reactor_fd.raw, nullptr, 0, events, 128, &timeout);
         if (nev < 0) {
             if (errno == EINTR) {
@@ -1084,12 +1344,14 @@ int gnp_engine_run(const GNP_Config* cfg,
             } else if (sidx < st->num_slots && st->slots[sidx].busy) {
                 if (kind == EV_TAG_SLOT_OUT) {
                     drain_capture_pipe(st, &st->slots[sidx], false);
+                    (void)advance_worker_stdin_handshakes(st);
                     try_finalize_slot(st, sidx);
                 } else if (kind == EV_TAG_SLOT_ERR) {
                     drain_capture_pipe(st, &st->slots[sidx], true);
+                    (void)advance_worker_stdin_handshakes(st);
                     try_finalize_slot(st, sidx);
                 } else if (kind == EV_TAG_SLOT_IN) {
-                    pump_slot_stdin(st, &st->slots[sidx]);
+                    pump_slot_stdin(st, sidx);
                 } else if (kind == EV_TAG_SLOT_PROC) {
                     reap_exited_children(st);
                 }
@@ -1097,7 +1359,7 @@ int gnp_engine_run(const GNP_Config* cfg,
         }
 #elif defined(GNP_USE_EPOLL)
         struct epoll_event events[128];
-        int nev = epoll_wait(st->reactor_fd.raw, events, 128, 50);
+        int nev = epoll_wait(st->reactor_fd.raw, events, 128, fast_handshake_poll ? 1 : 50);
         if (nev < 0) {
             if (errno == EINTR) {
                 drain_signal_pipe(st);
@@ -1114,12 +1376,14 @@ int gnp_engine_run(const GNP_Config* cfg,
             } else if (sidx < st->num_slots && st->slots[sidx].busy) {
                 if (kind == EV_TAG_SLOT_OUT) {
                     drain_capture_pipe(st, &st->slots[sidx], false);
+                    (void)advance_worker_stdin_handshakes(st);
                     try_finalize_slot(st, sidx);
                 } else if (kind == EV_TAG_SLOT_ERR) {
                     drain_capture_pipe(st, &st->slots[sidx], true);
+                    (void)advance_worker_stdin_handshakes(st);
                     try_finalize_slot(st, sidx);
                 } else if (kind == EV_TAG_SLOT_IN) {
-                    pump_slot_stdin(st, &st->slots[sidx]);
+                    pump_slot_stdin(st, sidx);
                 }
             }
         }
@@ -1141,11 +1405,13 @@ int gnp_engine_run(const GNP_Config* cfg,
 
     for (size_t i = 0; i < st->num_slots; ++i) {
         gnp_fd_close(&st->slots[i].in_w);
+        gnp_fd_close(&st->slots[i].in_r_probe);
         gnp_fd_close(&st->slots[i].out_r);
         gnp_fd_close(&st->slots[i].err_r);
         cap_reset(&st->slots[i].out_cap);
         cap_reset(&st->slots[i].err_cap);
         free(st->slots[i].owned_in_buf);
+        free(st->slots[i].saved_args);
     }
     while (st->ordered_head) {
         OrderedNode* n   = st->ordered_head;
@@ -1166,5 +1432,11 @@ int gnp_engine_run(const GNP_Config* cfg,
     gnp_gpu_shutdown(st->gpu_mgr);
     rcre_arena_destroy(st->scratch_arena);
 
+    if (st->halt_triggered) {
+        return st->halt_exit_code;
+    }
+    if (st->term_signal_received != 0 && st->failed_jobs == 0) {
+        return 128 + st->term_signal_received;
+    }
     return (st->failed_jobs > 100) ? 101 : st->failed_jobs;
 }

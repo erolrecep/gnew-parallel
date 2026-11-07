@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #ifndef GNEWP_BIN_PATH
@@ -79,10 +80,10 @@ static void test_template_modifiers_and_escaping(void) {
         res,
         "seq=77 slot=3 gpu=1 base=patient_09.bam stem=patient_09 dir=/scratch/cohort.v1 noext=/scratch/cohort.v1/patient_09 region=chr17:43044295"));
 
-    /* Non-placeholder braces (awk / JSON) must survive untouched */
+    /* Non-placeholder braces (awk / JSON) must survive untouched, and safe barewords need no extra quotes */
     RCRE_Slice awk_res = gnp_template_expand(
         rcre_slice_from_cstr("awk '{print $1}' {1/}"), &ctx, true, arena);
-    ASSERT_TRUE(rcre_slice_eq_cstr(awk_res, "awk '{print $1}' 'patient_09.bam'"));
+    ASSERT_TRUE(rcre_slice_eq_cstr(awk_res, "awk '{print $1}' patient_09.bam"));
 
     /* Adversarial single-quote shell injection defense */
     RCRE_Slice evil_arg = rcre_slice_from_cstr("file'; touch /tmp/pwned; '.txt");
@@ -242,6 +243,171 @@ static void test_e2e_joblog_resume_failed_and_profile(void) {
     unlink(prof_path);
 }
 
+static void test_nvml_hold_window_and_overlap(void) {
+    RCRE_Arena* arena = rcre_arena_create(65536);
+    ASSERT_NOT_NULL(arena);
+
+    /* 1 GPU with 8 GiB VRAM, 4 GiB per job, with realistic 1.5s NVML accounting lag enabled */
+    setenv("GNEWP_MOCK_GPUS", "1:8192", 1);
+    setenv("GNEWP_MOCK_NVML_LAG", "1", 1);
+
+    GNP_GpuManager* gm = gnp_gpu_init(0, 4096, arena);
+    ASSERT_NOT_NULL(gm);
+
+    const uint64_t MS = 1000000ULL;
+    /* Launch 2 jobs at t=100ms -> saturates 8 GiB until t=1600ms */
+    int32_t g1 = gnp_gpu_acquire(gm, 100 * MS);
+    int32_t g2 = gnp_gpu_acquire(gm, 100 * MS);
+    ASSERT_INT_EQ(0, g1);
+    ASSERT_INT_EQ(0, g2);
+    ASSERT_INT_EQ(-1, gnp_gpu_acquire(gm, 100 * MS));
+
+    /* Early release at t=200ms (< 1.5s) MUST NOT release the hold before t=1600ms */
+    gnp_gpu_release(gm, g1, 200 * MS);
+    ASSERT_INT_EQ(-1, gnp_gpu_acquire(gm, 300 * MS));
+    ASSERT_INT_EQ(-1, gnp_gpu_acquire(gm, 1500 * MS));
+
+    /* At t=1650ms (> 1.5s after 100ms), holds from t=100ms expire cleanly */
+    int32_t g3 = gnp_gpu_acquire(gm, 1650 * MS);
+    int32_t g4 = gnp_gpu_acquire(gm, 1650 * MS);
+    ASSERT_INT_EQ(0, g3);
+    ASSERT_INT_EQ(0, g4);
+
+    /* Twin race: older job g2 (from t=100ms) finishes at t=1700ms; must NOT clobber g3/g4 holds! */
+    gnp_gpu_release(gm, g2, 1700 * MS);
+    ASSERT_INT_EQ(-1, gnp_gpu_acquire(gm, 1750 * MS));
+
+    gnp_gpu_shutdown(gm);
+    unsetenv("GNEWP_MOCK_NVML_LAG");
+    unsetenv("GNEWP_MOCK_GPUS");
+    rcre_arena_destroy(arena);
+}
+
+static void test_e2e_worker_early_exit_detection(void) {
+    const char* in_path = "/tmp/gnewp_worker_items.txt";
+    FILE* f = fopen(in_path, "wb");
+    ASSERT_NOT_NULL(f);
+    for (int i = 1; i <= 20; ++i) {
+        fprintf(f, "%d\n", i);
+    }
+    fclose(f);
+
+    char cmd[1024];
+    int status = -1;
+
+    /* 1. Legitimate worker that drains stdin to EOF succeeds and processes all 20 items */
+    snprintf(cmd, sizeof(cmd),
+             "%s -j 4 --worker 'python3 -c \"import sys\nfor x in sys.stdin:\n    print(int(x.strip())*2)\"' :::: %s | wc -l",
+             GNEWP_BIN_PATH, in_path);
+    char* out = run_cmd_capture(cmd, &status);
+    ASSERT_NOT_NULL(out);
+    ASSERT_INT_EQ(0, status);
+    ASSERT_INT_EQ(20, atoi(out));
+    free(out);
+
+    /* 2. Buggy 1-line Python worker (BufferedReader slurps <8KiB + sleeps + exits 0) MUST fail! */
+    snprintf(cmd, sizeof(cmd),
+             "%s -j 4 --worker 'python3 -c \"import sys, time; sys.stdin.readline(); time.sleep(0.05)\"' :::: %s 2>/dev/null",
+             GNEWP_BIN_PATH, in_path);
+    out = run_cmd_capture(cmd, &status);
+    ASSERT_NOT_NULL(out);
+    ASSERT_TRUE(status != 0);
+    free(out);
+
+    /* 3. Worker that never reads stdin at all (/usr/bin/true) MUST fail even with 1 item per worker! */
+    snprintf(cmd, sizeof(cmd),
+             "%s -j 4 --worker true ::: a b c d 2>/dev/null",
+             GNEWP_BIN_PATH);
+    out = run_cmd_capture(cmd, &status);
+    ASSERT_NOT_NULL(out);
+    ASSERT_TRUE(status != 0);
+    free(out);
+
+    unlink(in_path);
+}
+
+static void test_e2e_wide_colsep_24_columns(void) {
+    const char* tsv_path = "/tmp/gnewp_wide24.tsv";
+    FILE* f = fopen(tsv_path, "wb");
+    ASSERT_NOT_NULL(f);
+    for (int c = 1; c <= 24; ++c) {
+        fprintf(f, "%scol%d", (c > 1) ? "\t" : "", c);
+    }
+    fprintf(f, "\n");
+    fclose(f);
+
+    char cmd[1024];
+    int status = -1;
+    /* Also exercises --retries with >16 saved_args columns */
+    const char* flag_marker = "/tmp/gnewp_wide_retry.once";
+    unlink(flag_marker);
+    snprintf(cmd, sizeof(cmd),
+             "%s --retries 1 --colsep '\\t' "
+             "'if [ ! -f %s ]; then touch %s; exit 1; fi; echo {1}:{16}:{17}:{24}' :::: %s",
+             GNEWP_BIN_PATH, flag_marker, flag_marker, tsv_path);
+    char* out = run_cmd_capture(cmd, &status);
+    unlink(tsv_path);
+    unlink(flag_marker);
+
+    ASSERT_NOT_NULL(out);
+    ASSERT_INT_EQ(0, status);
+    ASSERT_INT_EQ(0, strcmp(out, "col1:col16:col17:col24\n"));
+    free(out);
+}
+
+static void test_e2e_halt_exit_code_and_brace_rules(void) {
+    char cmd[1024];
+    int status = 0;
+
+    /* 1. --halt now,fail=1 propagates the failing job's exact exit code (5) */
+    snprintf(cmd, sizeof(cmd),
+             "%s --halt now,fail=1 'exit {}' ::: 5 2>/dev/null",
+             GNEWP_BIN_PATH);
+    char* out = run_cmd_capture(cmd, &status);
+    ASSERT_NOT_NULL(out);
+    ASSERT_TRUE(WIFEXITED(status));
+    ASSERT_INT_EQ(5, WEXITSTATUS(status));
+    free(out);
+
+    /* 2. Without --halt, exit status is the count of failed jobs (2) */
+    snprintf(cmd, sizeof(cmd),
+             "%s 'exit {}' ::: 5 0 7 2>/dev/null",
+             GNEWP_BIN_PATH);
+    out = run_cmd_capture(cmd, &status);
+    ASSERT_NOT_NULL(out);
+    ASSERT_TRUE(WIFEXITED(status));
+    ASSERT_INT_EQ(2, WEXITSTATUS(status));
+    free(out);
+
+    /* 3. Literal awk braces '{print $1}' must still auto-append input file arguments */
+    const char* f1 = "/tmp/gnewp_awk_1.txt";
+    const char* f2 = "/tmp/gnewp_awk_2.txt";
+    FILE* fp1 = fopen(f1, "wb"); ASSERT_NOT_NULL(fp1); fprintf(fp1, "alpha beta\n"); fclose(fp1);
+    FILE* fp2 = fopen(f2, "wb"); ASSERT_NOT_NULL(fp2); fprintf(fp2, "gamma delta\n"); fclose(fp2);
+
+    snprintf(cmd, sizeof(cmd),
+             "%s -j 2 -k \"awk '{print \\$1}'\" ::: %s %s",
+             GNEWP_BIN_PATH, f1, f2);
+    out = run_cmd_capture(cmd, &status);
+    unlink(f1);
+    unlink(f2);
+
+    ASSERT_NOT_NULL(out);
+    ASSERT_INT_EQ(0, status);
+    ASSERT_INT_EQ(0, strcmp(out, "alpha\ngamma\n"));
+    free(out);
+
+    /* 4. Multi-token argv with semicolons/quotes inside a single argument (python3 -c '...' {}) */
+    snprintf(cmd, sizeof(cmd),
+             "%s -k python3 -c 'import sys; print(int(sys.argv[1]) * 3)' {} ::: 4 7",
+             GNEWP_BIN_PATH);
+    out = run_cmd_capture(cmd, &status);
+    ASSERT_NOT_NULL(out);
+    ASSERT_INT_EQ(0, status);
+    ASSERT_INT_EQ(0, strcmp(out, "12\n21\n"));
+    free(out);
+}
+
 int main(void) {
     rcre_hal_init();
     test_suite_begin("GNew Parallel (gnewp) — C23 + RCRE Core & Integration Suite");
@@ -249,8 +415,12 @@ int main(void) {
     TEST_RUN(test_template_modifiers_and_escaping);
     TEST_RUN(test_simd_record_splitter_modes);
     TEST_RUN(test_nvml_vram_reservation_ledger);
+    TEST_RUN(test_nvml_hold_window_and_overlap);
     TEST_RUN(test_e2e_keep_order_and_cartesian);
     TEST_RUN(test_e2e_simd_pipe_and_large_spill);
     TEST_RUN(test_e2e_joblog_resume_failed_and_profile);
+    TEST_RUN(test_e2e_worker_early_exit_detection);
+    TEST_RUN(test_e2e_wide_colsep_24_columns);
+    TEST_RUN(test_e2e_halt_exit_code_and_brace_rules);
     return test_suite_report();
 }

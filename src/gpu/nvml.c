@@ -33,6 +33,7 @@ typedef nvmlReturn_t (*pfn_nvmlDeviceGetHandleByIndex_v2)(unsigned int index, nv
 typedef nvmlReturn_t (*pfn_nvmlDeviceGetMemoryInfo)(nvmlDevice_t device, nvmlMemory_t* memory);
 
 #define NVML_RESERVATION_HOLD_NS (1500ULL * 1000000ULL) /* 1.5 seconds */
+#define GNP_MAX_HOLDS_PER_GPU    64
 
 typedef struct {
     int          os_dev_id;
@@ -40,13 +41,16 @@ typedef struct {
     uint64_t     total_bytes;
     uint64_t     mock_free_bytes;
     uint32_t     active_jobs;
-    uint64_t     pending_reserved_bytes;
-    uint64_t     last_launch_ns;
+    /* Per-launch reservation expiry timestamps (ns). Each unexpired entry holds
+     * vram_per_job_bytes until NVML catches up, preventing both early-exit
+     * double-booking (B5) and older-job releases clobbering newer launches. */
+    uint64_t     hold_until_ns[GNP_MAX_HOLDS_PER_GPU];
 } GpuSlotInfo;
 
 struct GNP_GpuManager {
     void*                             dl_handle;
     bool                              is_mock;
+    bool                              mock_simulate_lag;
     pfn_nvmlShutdown                  fn_shutdown;
     pfn_nvmlDeviceGetMemoryInfo       fn_mem_info;
     uint64_t                          vram_per_job_bytes;
@@ -102,6 +106,8 @@ GNP_GpuManager* gnp_gpu_init(uint32_t max_gpus,
 
     const char* mock_env = getenv("GNEWP_MOCK_GPUS");
     if (mock_env && mock_env[0] != '\0') {
+        const char* lag_env = getenv("GNEWP_MOCK_NVML_LAG");
+        gm->mock_simulate_lag = (lag_env && strcmp(lag_env, "1") == 0);
         if (gpu_init_mock(gm, mock_env, max_gpus)) {
             return gm;
         }
@@ -169,6 +175,36 @@ uint32_t gnp_gpu_count(const GNP_GpuManager* gm) {
     return gm ? gm->num_gpus : 0;
 }
 
+static uint64_t sweep_active_holds_bytes(GpuSlotInfo* g, uint64_t now_ns, uint64_t per_job_bytes) {
+    uint64_t reserved = 0;
+    for (size_t k = 0; k < GNP_MAX_HOLDS_PER_GPU; ++k) {
+        if (g->hold_until_ns[k] != 0) {
+            if (now_ns >= g->hold_until_ns[k]) {
+                g->hold_until_ns[k] = 0;
+            } else {
+                reserved += per_job_bytes;
+            }
+        }
+    }
+    return reserved;
+}
+
+static void record_launch_hold(GpuSlotInfo* g, uint64_t expiry_ns) {
+    size_t oldest_idx = 0;
+    uint64_t oldest_val = UINT64_MAX;
+    for (size_t k = 0; k < GNP_MAX_HOLDS_PER_GPU; ++k) {
+        if (g->hold_until_ns[k] == 0) {
+            g->hold_until_ns[k] = expiry_ns;
+            return;
+        }
+        if (g->hold_until_ns[k] < oldest_val) {
+            oldest_val = g->hold_until_ns[k];
+            oldest_idx = k;
+        }
+    }
+    g->hold_until_ns[oldest_idx] = expiry_ns;
+}
+
 int32_t gnp_gpu_acquire(GNP_GpuManager* gm, uint64_t now_ns) {
     if (!gm || gm->num_gpus == 0) return -1;
 
@@ -182,22 +218,19 @@ int32_t gnp_gpu_acquire(GNP_GpuManager* gm, uint64_t now_ns) {
         uint32_t idx = (gm->rr_cursor + step) % gm->num_gpus;
         GpuSlotInfo* g = &gm->gpus[idx];
 
-        /* Expire optimistic Launch-Lag reservation once NVML has caught up */
-        if (!gm->is_mock && g->pending_reserved_bytes > 0 &&
-            now_ns > g->last_launch_ns &&
-            (now_ns - g->last_launch_ns) >= NVML_RESERVATION_HOLD_NS) {
-            g->pending_reserved_bytes = 0;
-        }
-
+        uint64_t pending_bytes = sweep_active_holds_bytes(g, now_ns, need);
         uint64_t effective_free = 0;
-        if (gm->is_mock) {
+
+        if (gm->is_mock && !gm->mock_simulate_lag) {
             effective_free = g->mock_free_bytes;
+        } else if (gm->is_mock && gm->mock_simulate_lag) {
+            uint64_t live_free = g->mock_free_bytes;
+            effective_free = (live_free > pending_bytes) ? (live_free - pending_bytes) : 0;
         } else if (gm->fn_mem_info) {
             nvmlMemory_t mem = {0};
             if (gm->fn_mem_info(g->handle, &mem) == 0) {
                 uint64_t live_free = (uint64_t)mem.free;
-                effective_free = (live_free > g->pending_reserved_bytes)
-                                 ? (live_free - g->pending_reserved_bytes) : 0;
+                effective_free = (live_free > pending_bytes) ? (live_free - pending_bytes) : 0;
             }
         }
 
@@ -216,13 +249,12 @@ int32_t gnp_gpu_acquire(GNP_GpuManager* gm, uint64_t now_ns) {
 
     GpuSlotInfo* chosen = &gm->gpus[best_idx];
     chosen->active_jobs++;
-    chosen->last_launch_ns = now_ns;
-    if (gm->is_mock) {
+    if (gm->is_mock && !gm->mock_simulate_lag) {
         if (chosen->mock_free_bytes >= need) {
             chosen->mock_free_bytes -= need;
         }
-    } else {
-        chosen->pending_reserved_bytes += need;
+    } else if (need > 0) {
+        record_launch_hold(chosen, now_ns + NVML_RESERVATION_HOLD_NS);
     }
 
     gm->rr_cursor = ((uint32_t)best_idx + 1) % gm->num_gpus;
@@ -230,24 +262,22 @@ int32_t gnp_gpu_acquire(GNP_GpuManager* gm, uint64_t now_ns) {
 }
 
 void gnp_gpu_release(GNP_GpuManager* gm, int32_t gpu_idx, uint64_t now_ns) {
-    (void)now_ns;
     if (!gm || gpu_idx < 0 || (uint32_t)gpu_idx >= gm->num_gpus) return;
     GpuSlotInfo* g = &gm->gpus[gpu_idx];
     if (g->active_jobs > 0) {
         g->active_jobs--;
     }
     uint64_t need = gm->vram_per_job_bytes;
-    if (gm->is_mock) {
+    if (gm->is_mock && !gm->mock_simulate_lag) {
         g->mock_free_bytes += need;
         if (g->mock_free_bytes > g->total_bytes) {
             g->mock_free_bytes = g->total_bytes;
         }
     } else {
-        if (g->pending_reserved_bytes >= need) {
-            g->pending_reserved_bytes -= need;
-        } else {
-            g->pending_reserved_bytes = 0;
-        }
+        /* Sweep only holds that have genuinely reached NVML_RESERVATION_HOLD_NS.
+         * Keeping unexpired holds intact prevents early-crash double-booking (B5)
+         * AND stops older job completions from erasing newer in-flight holds. */
+        (void)sweep_active_holds_bytes(g, now_ns, need);
     }
 }
 

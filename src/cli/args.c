@@ -117,7 +117,7 @@ static int load_items_from_file(const char* filepath,
 
 void gnp_cli_print_help(const char* prog) {
     RCRE_CpuTopology topo = rcre_cpu_get_topology();
-    printf("GNew Parallel (gnewp) v0.1.0 — Modern C23 + RCRE Topology & SIMD Task Engine\n");
+    printf("GNew Parallel (gnewp) v%s — Modern C23 + RCRE Topology & SIMD Task Engine\n", GNEWP_VERSION_STR);
     printf("Host: %s | Logical: %u (P: %u, E: %u, Quota: %u) | SIMD: %s\n\n",
            rcre_cpu_get_brand(),
            topo.logical_cores, topo.perf_cores, topo.eff_cores, topo.effective_quota_cores,
@@ -127,7 +127,7 @@ void gnp_cli_print_help(const char* prog) {
     printf("  cat data.fastq | %s --pipe --fastq --block 16M [command]\n\n", prog);
     printf("Core Options:\n");
     printf("  -j, --jobs <N>           Concurrent job slots (0 = auto from quota/tier)\n");
-    printf("  --cores <perf|eff|all>   Apple Silicon P/E QoS & asymmetric core steering\n");
+    printf("  --cores <perf|eff|all>   Apple Silicon P/E QoS steering (Linux honors cgroups/SLURM)\n");
     printf("  -k, --keep-order         Preserve strict input sequence order on stdout\n");
     printf("  -u, --ungroup            Emit each job's output as soon as it finishes\n");
     printf("  -0, --null               Use NUL ('\\0') input delimiter instead of newline\n");
@@ -138,9 +138,9 @@ void gnp_cli_print_help(const char* prog) {
     printf("  --fasta / --fastq        Atomic FASTA ('\\n>') or 4-line FASTQ SIMD splitting\n");
     printf("  --gpus[=<N>]             Enable NVML GPU scheduling & CUDA_VISIBLE_DEVICES\n");
     printf("  --vram-per-job <size>    Minimum free VRAM required per GPU task (e.g. 4G, 512M)\n");
-    printf("  --worker                 Keep persistent child workers alive across stdin lines\n");
+    printf("  --worker                 Persistent stdin/stdout workers (must drain stdin to EOF)\n");
     printf("  --retries <N>            Retry failed non-zero tasks up to N times\n");
-    printf("  --halt <soon|now>,fail=1 Halt execution when any job fails\n");
+    printf("  --halt <soon|now>,fail=1 Halt execution when any job fails (propagates exit status)\n");
     printf("  --joblog <file>          Write GNU Parallel-compatible TSV execution log\n");
     printf("  --resume / --resume-failed Skip completed (or succeeded) Seq IDs in --joblog\n");
     printf("  --profile <trace.json>   Export Chrome Tracing / Perfetto hardware timeline\n");
@@ -190,7 +190,8 @@ int gnp_cli_parse(int argc,
             return 0;
         }
         if (strcmp(a, "--version") == 0) {
-            printf("gnewp (GNew Parallel) 0.1.0 [RCRE %d.%d.%d | %s]\n",
+            printf("gnewp (GNew Parallel) %s [RCRE %d.%d.%d | %s]\n",
+                   GNEWP_VERSION_STR,
                    RCRE_VERSION_MAJOR, RCRE_VERSION_MINOR, RCRE_VERSION_PATCH,
                    rcre_hal.backend_name);
             *out_help_or_version = true;
@@ -318,6 +319,34 @@ int gnp_cli_parse(int argc,
             (void)rcre_sb_append_slice(&joined, tok);
         }
         out_cfg->raw_cmd_template = rcre_sb_to_slice(&joined);
+
+        /* When the user passes a simple multi-word command as one quoted argument
+           (e.g. gnewp 'gzip -9 {}' ::: a.txt) with no shell metacharacters, split on
+           ASCII whitespace so direct shell-bypass posix_spawnp still executes cleanly! */
+        if (ntok == 1 &&
+            (rcre_slice_find_byte(out_cfg->raw_cmd_template, ' ') != RCRE_NPOS ||
+             rcre_slice_find_byte(out_cfg->raw_cmd_template, '\t') != RCRE_NPOS) &&
+            !gnp_template_needs_shell(out_cfg->raw_cmd_template) &&
+            access(argv[i], X_OK) != 0) {
+            RCRE_Slice s = rcre_slice_trim_ascii(out_cfg->raw_cmd_template);
+            size_t cap_toks = rcre_slice_count_byte(s, ' ') + rcre_slice_count_byte(s, '\t') + 1;
+            RCRE_Slice* split_toks = (RCRE_Slice*)rcre_arena_alloc(arena, cap_toks * sizeof(RCRE_Slice), 8);
+            if (split_toks) {
+                size_t st_cnt = 0;
+                size_t p = 0;
+                while (p < s.len) {
+                    while (p < s.len && (s.data[p] == ' ' || s.data[p] == '\t')) p++;
+                    if (p >= s.len) break;
+                    size_t start = p;
+                    while (p < s.len && s.data[p] != ' ' && s.data[p] != '\t') p++;
+                    split_toks[st_cnt++] = rcre_slice_sub(s, start, p - start);
+                }
+                if (st_cnt > 0) {
+                    out_cfg->cmd_tokens     = split_toks;
+                    out_cfg->num_cmd_tokens = st_cnt;
+                }
+            }
+        }
     } else if (out_cfg->pipe_mode) {
         /* Default --pipe command is cat when omitted */
         out_cfg->cmd_tokens = (RCRE_Slice*)rcre_arena_alloc(arena, sizeof(RCRE_Slice), 8);
@@ -367,6 +396,10 @@ int gnp_cli_parse(int argc,
             out_cfg->num_sources++;
         }
         cur = next_sep;
+    }
+
+    if (out_cfg->pipe_mode && out_cfg->num_sources > 0) {
+        fprintf(stderr, "gnewp: warning: --pipe reads from stdin; ignoring ::: / :::: argument sources\n");
     }
 
     /* If neither --pipe nor ::: was provided, read arguments from stdin */

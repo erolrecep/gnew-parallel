@@ -8,6 +8,7 @@
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <unistd.h>
 
 void gnp_fd_close(GNP_Fd* fd) {
@@ -27,6 +28,22 @@ int gnp_fd_set_nonblock(GNP_Fd fd) {
     if (flags < 0) return -1;
     if (fcntl(fd.raw, F_SETFL, flags | O_NONBLOCK) < 0) return -1;
     return 0;
+}
+
+int gnp_fd_unread_bytes(GNP_Fd fd, size_t* out_bytes) {
+    if (!out_bytes) return -1;
+    *out_bytes = 0;
+    if (!gnp_fd_valid(fd)) return -1;
+#if defined(FIONREAD)
+    int avail = 0;
+    if (ioctl(fd.raw, FIONREAD, &avail) != 0) {
+        return -1;
+    }
+    *out_bytes = (avail > 0) ? (size_t)avail : 0;
+    return 0;
+#else
+    return -1;
+#endif
 }
 
 static int fd_set_cloexec(int raw) {

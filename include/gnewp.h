@@ -31,6 +31,7 @@ typedef struct GNP_Fd {
 } GNP_Fd;
 
 #define GNP_FD_INVALID ((GNP_Fd){ .raw = -1 })
+#define GNEWP_VERSION_STR "0.2.0"
 
 RCRE_NODISCARD static inline bool gnp_fd_valid(GNP_Fd fd) {
     return fd.raw >= 0;
@@ -39,6 +40,7 @@ RCRE_NODISCARD static inline bool gnp_fd_valid(GNP_Fd fd) {
 void gnp_fd_close(GNP_Fd* fd);
 RCRE_NODISCARD int gnp_pipe_open(GNP_Fd* out_read, GNP_Fd* out_write, bool nonblock_read, bool nonblock_write);
 RCRE_NODISCARD int gnp_fd_set_nonblock(GNP_Fd fd);
+RCRE_NODISCARD int gnp_fd_unread_bytes(GNP_Fd fd, size_t* out_bytes);
 RCRE_NODISCARD int gnp_temp_spill_open(GNP_Fd* out_fd);
 int gnp_fd_write_all(int raw_fd, const uint8_t* buf, size_t len);
 int gnp_fd_copy_to(GNP_Fd src_fd, int dst_raw_fd, uint8_t* scratch, size_t scratch_cap);
@@ -123,6 +125,8 @@ typedef struct GNP_JobContext {
 } GNP_JobContext;
 
 bool gnp_template_needs_shell(RCRE_Slice raw_cmd);
+bool gnp_tokens_need_shell(const RCRE_Slice* tokens, size_t num_tokens);
+bool gnp_template_has_placeholder(RCRE_Slice tmpl, bool* out_has_arg_ref);
 
 RCRE_NODISCARD RCRE_Slice gnp_template_expand(RCRE_Slice tmpl,
                                               const GNP_JobContext* ctx,
@@ -133,6 +137,11 @@ RCRE_NODISCARD size_t gnp_colsep_split(RCRE_Slice line,
                                        RCRE_Slice sep,
                                        RCRE_Slice* out_cols,
                                        size_t max_cols);
+
+RCRE_NODISCARD RCRE_Slice* gnp_colsep_split_arena(RCRE_Slice line,
+                                                  RCRE_Slice sep,
+                                                  RCRE_Arena* arena,
+                                                  size_t* out_ncols);
 
 /* ========================================================================= */
 /* SIMD Stream & Pipe Splitter                                               */

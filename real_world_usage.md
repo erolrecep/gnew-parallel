@@ -1,140 +1,130 @@
-# Real-World Workflows: Why GNew Parallel (`gnewp`) Is a Drop-In Replacement for GNU Parallel
+# Real-World Workflows: Why GNew Parallel (`gnewp`) Is a Drop-In Upgrade for Scientific Computing
 
 Scientists, HPC administrators, and systems engineers rely on **GNU Parallel** because its Unix CLI ergonomics are unmatched: no background daemons to configure, no YAML cluster manifests, and expressive path/column placeholders (`{}`, `{.}`, `{/}`, `--colsep`, `:::`, `::::`) that compose naturally with POSIX pipes.
 
-**GNew Parallel (`gnewp`)** was engineered from the ground up in **ISO C23 + RCRE** to be a **drop-in replacement** for GNU Parallel—preserving that exact command-line interface while eliminating the Perl 5 performance, memory, and hardware-blindness bottlenecks on modern systems.
+**GNew Parallel (`gnewp` v0.2.0)** was engineered in **ISO C23 + RCRE v1.1** to serve as a drop-in replacement for single-node GNU Parallel workflows—preserving that exact command-line grammar while eliminating Perl 5 startup, `/tmp` metadata, scalar I/O, and hardware-blindness bottlenecks.
 
 ---
 
-## Why `gnewp` Drops Straight Into Existing GNU Parallel Pipelines
+## Why `gnewp` Drops Straight Into Existing Scientific Pipelines
 
-1. **Zero Pipeline Rewrites (`alias parallel=gnewp`):**
-   `gnewp` implements the core GNU Parallel CLI grammar—`:::` inline lists, `::::` argument files, `-0` NUL streams, `--colsep` tabular parsing, `-j`, `-k`, `-u`, `--pipe`, `--block`, `--recend`, `--retries`, `--halt`, `--dry-run`, and path modifiers (`{}`, `{.}`, `{/}`, `{//}`, `{/.}`, `{1/.}`, `{#}`, `{%}`). Existing Bash, Snakemake, Nextflow, and Slurm batch scripts work without rewriting templates.
+1. **Zero Template Rewrites on Core Workflows (`alias parallel=gnewp`):**
+   `gnewp` implements `:::` inline lists, `::::` argument files, `-0` NUL streams, `--colsep` tabular parsing (with zero column cap—24, 100, or 1,000+ columns), `-j`, `-k`, `-u`, `--pipe`, `--block`, `--recend`, `--retries`, `--halt`, `--dry-run`, literal `awk '{print $1}'` auto-append semantics, and path modifiers (`{}`, `{.}`, `{/}`, `{//}`, `{/.}`, `{1/.}`, `{#}`, `{%}`).
 2. **Zero Perl / CPAN Runtime Dependencies in Minimal Containers:**
-   Modern Docker, Apptainer, and distroless production images often strip Perl (saving 100+ MiB and CVE surface area). `gnewp` compiles to a tiny, self-contained native C23 binary (~2.0 MiB peak RSS vs. ~23.6 MiB for Perl GNU Parallel) that runs anywhere `libc` exists.
-3. **Compatible Fault-Tolerant Checkpointing (`--joblog` + `--resume-failed`):**
-   Long-running scientific sweeps inevitably hit node preemptions or transient OOMs. `gnewp` writes a GNU Parallel-compatible TSV `--joblog` (`Seq`, `Host`, `Starttime`, `JobRuntime`, `Send`, `Receive`, `Exitval`, `Signal`, `Command`) and supports `--resume` and `--resume-failed` out of the box.
+   Modern Docker, Apptainer, and distroless images frequently strip Perl. `gnewp` compiles to a self-contained native C23 binary (**2.0 MiB peak RSS** vs. **23.6 MiB** for Perl GNU Parallel) that runs anywhere `libc` exists.
+3. **Bidirectional `--joblog` & Exit-Code Compatibility:**
+   `gnewp` writes GNU Parallel's exact 9-column TSV `--joblog` format (`Seq`, `Host` `:`, `Starttime`, `JobRuntime`, `Send`, `Receive`, `Exitval`, `Signal`, `Command`), supports `--resume` and `--resume-failed`, and mirrors GNU Parallel's exit status semantics (returning failed job count capped at `101` by default, or propagating the failing child's exact exit code under `--halt soon|now,fail=1`).
 4. **No `/tmp` Inode Storms Under Ordered Output (`-k`):**
-   Perl GNU Parallel creates temporary files in `/tmp` for *every single task* to implement `-k`, frequently exhausting shared `/tmp` or Lustre metadata IOPS on 100,000-task sweeps. `gnewp` buffers up to **64 KiB per active slot in RAM** inside its `kqueue`/`epoll` reactor, spilling to an unlinked temporary file *only* when an individual job's output exceeds 64 KiB.
+   Perl GNU Parallel creates temporary files in `/tmp` for *every single task* under `-k`. `gnewp` buffers up to **64 KiB per active slot in RAM**, spilling to an immediately unlinked temporary file *only* when an individual job's output exceeds 64 KiB (and checking `ENOSPC` / write errors so full disks never silently drop output).
 5. **Safe Inside Containers, Slurm Allocations & Unified Memory Machines:**
-   Where Perl GNU Parallel blindly counts host logical CPUs (often over-subscribing a 4-CPU Kubernetes pod on a 128-core host), `gnewp` automatically respects Linux `cgroups v2` (`cpu.max`), `SLURM_CPUS_ON_NODE`, and throttles spawning when macOS Unified Memory or Linux PSI memory pressure spikes.
+   `gnewp` automatically honors Linux `cgroups v2` (`cpu.max`) and `SLURM_CPUS_ON_NODE` quotas, steers Apple Silicon P/E cores via Mach QoS (`--cores=perf|eff`), and pauses spawning when macOS Unified Memory or Linux PSI memory pressure spikes.
 
 ---
 
-## 7 Production Use Cases & Supporting Benchmark Samples
+## 7 Production Use Cases & Audited Benchmark Samples (`make bench`)
 
-*(All benchmark samples below were measured live on an Apple M5 Max [18 cores: 6P + 12E, 128 GiB Unified Memory] comparing `GNU parallel 20261022` vs. `gnewp 0.1.0 [RCRE 1.1.0 | ARM NEON 128-bit]`.)*
+*(All benchmark samples below were measured via [`benchmarks/bench_vs_gnu.sh`](./benchmarks/bench_vs_gnu.sh) on an Apple M5 Max [128 GiB Unified Memory] comparing `GNU parallel 20261022` vs. `gnewp 0.2.0 [RCRE 1.1.0 | ARM NEON 128-bit]`, with automated output parity assertions.)*
 
 ---
 
-### Use Case 1: Computational Genomics — High-Speed FASTQ & FASTA `--pipe` Streaming
+### Use Case 1: Computational Genomics — Atomic 4-Line FASTQ & Multi-Line FASTA `--pipe` Streaming
 
-Bioinformatics tools (`fastp`, `kmer-counter`, custom Python/C++ QC filters, `minimap2` chunkers) routinely process tens of gigabytes of 4-line FASTQ reads or multi-line FASTA contigs from `stdin`. Splitting mid-record corrupts downstream alignments.
+Bioinformatics tools (`fastp`, k-mer counters, custom QC filters, `minimap2` chunkers) stream tens of gigabytes of 4-line FASTQ reads or multi-line FASTA contigs over `stdin`. Crucially, **GNU Parallel has no native `--fastq` mode**—its `--pipe -L 4` flag resets line counting across `--block` boundaries and can slice variable-length FASTQ records in half unless slow `--recstart` regexes are used.
 
-#### Drop-In Replacement (`parallel` -> `gnewp`)
+`gnewp --pipe --fastq` uses zero-copy `mmap` + ARM NEON / x86 AVX2 SIMD newline scanning to cut chunks **strictly on complete 4-line read boundaries**.
+
 ```bash
-# Legacy GNU Parallel (scalar Perl I/O + line-counting -L 4):
-parallel -j 12 --pipe --block 16M -L 4 ./fastq_qc_filter < cohort_reads.fastq > qc_summary.tsv
-
-# GNew Parallel (zero-copy mmap + ARM NEON / x86 AVX2 SIMD atomic 4-line FASTQ splitting):
+# Atomic 4-line FASTQ streaming (guaranteed 0 split reads across block edges):
 gnewp -j 12 --pipe --fastq --block 16M ./fastq_qc_filter < cohort_reads.fastq > qc_summary.tsv
 
-# Also supports multi-line FASTA records natively (splits strictly on "\n>"):
+# Atomic multi-line FASTA streaming (cuts strictly on "\n>" record headers):
 gnewp -j 12 --pipe --fasta --block 16M ./diamond_worker < metagenome.fasta
 ```
 
-#### Benchmark Sample: Atomic 4-Line FASTQ `--pipe` Splitting
-| Dataset Size | `GNU parallel --pipe -L 4` | `gnewp --pipe --fastq` | Speedup & Throughput |
+| Dataset & Mode | `GNU parallel --pipe -L 4` (non-atomic) | `gnewp --pipe --fastq` (atomic 4-line) | Result |
 | :--- | ---: | ---: | :--- |
-| **128 MiB FASTQ** (`3,145,728` lines, `-j 8 --block 8M`) | 312.0 ms (0.40 GiB/s) | **80.0 ms (1.56 GiB/s)** | **3.9× faster** (exact line parity) |
-| **230 MiB FASTQ** (`6,291,456` lines, `-j 12 --block 16M`) | 532.7 ms (0.42 GiB/s) | **182.0 ms (1.23 GiB/s)** | **2.9× faster** (exact line parity) |
+| **192 MiB FASTQ** (`4,718,592` lines, `-j 12 --block 16M`) | 268.5 ms (0.62 GiB/s) | **74.3 ms (2.25 GiB/s)** | **3.6× faster** + guaranteed record safety |
 
 ---
 
-### Use Case 2: NGS Cohort Variant Calling & Tabular Manifests (`--colsep`, `--joblog`, `--resume-failed`)
+### Use Case 2: Wide NGS Cohort & Clinical Manifests (`--colsep`, `--joblog`, `--resume-failed`)
 
-Clinical genomics and quantitative finance pipelines frequently drive multi-parameter jobs from a tab-separated manifest (`patient_id`, `bam_path`, `genomic_region`), requiring deterministic `-k` output ordering and instant restart of failed tasks if a node preempts.
+Clinical genomics and quantitative finance pipelines drive jobs from wide tab-separated manifests (often 20–100+ columns of metadata, paths, and hyperparameters), requiring deterministic `-k` output ordering and instant crash recovery.
 
-#### Drop-In Replacement (100% Identical Syntax)
 ```bash
-# Works identically in both GNU Parallel and gnewp!
+# Expand arbitrary columns ({1}, {17}, {24}, ...) with zero column-count cap:
 gnewp -j 12 -k --colsep '\t' \
   --joblog variant_call.log \
   --retries 2 \
   bcftools mpileup -r {3} -f hg38.fa {2} -o calls/{1}_{2/.}.bcf \
   :::: cohort_manifest.tsv
 
-# If 3 out of 500 samples fail due to transient network storage hiccups, re-run ONLY the failed Seq IDs:
+# Re-run ONLY failed Seq IDs after a transient storage hiccup or preemption:
 gnewp -j 12 -k --colsep '\t' \
   --joblog variant_call.log --resume-failed \
   bcftools mpileup -r {3} -f hg38.fa {2} -o calls/{1}_{2/.}.bcf \
   :::: cohort_manifest.tsv
 ```
 
-#### Benchmark Sample: 500-Row TSV Cohort Dispatch & `50 × 8` Region Sweeps
-| Workload | `GNU parallel 20261022` | `gnewp 0.1.0` | Speedup |
+| Apples-to-Apples Workload | `GNU parallel 20261022` | `gnewp 0.2.0` | Speedup |
 | :--- | ---: | ---: | ---: |
-| **500-Row TSV `--colsep '\t'`** (`-j 12 -k`, `/bin/sh` active) | 2,705.1 ms | **418.7 ms** | **6.5× faster** |
-| **Cartesian `50 BAMs × 8 Chromosomes`** (`-j 12 -k '{1/.}:{2}'`) | 1,926.2 ms | **102.4 ms** | **18.8× faster** |
+| **500-Row TSV `--colsep '\t'`** (`-j 12 -k`, `/bin/sh` active on both) | 1,344.4 ms | **153.2 ms** | **8.8× faster** (byte-identical) |
+| **Cartesian `50 BAMs × 8 Chromosomes`** (`-j 12 -k echo '{1/.}:{2}'`) | 1,096.2 ms | **237.6 ms** | **4.6× faster** (byte-identical) |
 
 ---
 
-### Use Case 3: Cheminformatics, Python ML & Eliminating Interpreter Cold-Start (`--worker`)
+### Use Case 3: Cheminformatics & Python ML — Amortizing Interpreter Cold-Start (`--worker`)
 
-Running a Python, PyTorch, RDKit, or SciPy script across 10,000 molecules or small files in GNU Parallel spawns 10,000 fresh Python interpreters—spending 98% of wall-clock time importing libraries rather than computing.
+Spawning a fresh Python, RDKit, or PyTorch process for each of 10,000 ligands spends >95% of wall-clock time importing modules. Even on a trivial `math.sin` script across 300 items (`-j 6`), `gnewp` spawning 300 `python3` processes is **2.0× faster** than GNU Parallel (`497.7 ms` vs. `977.2 ms`), but still pays 300 interpreter startups.
 
-`gnewp --worker` spawns `J` persistent worker processes once, round-robins input lines over non-blocking pipes into each worker's `stdin`, and streams results back through the event reactor.
+Switching to `gnewp --worker` spawns **6 persistent worker processes once**, round-robins items over `stdin`, and enforces a **two-phase kernel pipe (`FIONREAD`) handshake**: if a buggy worker script reads only one line and exits `0` before draining `stdin` to `EOF`, `gnewp` detects the undrained items and fails loudly rather than silently dropping data.
 
-#### Upgrade Path (`parallel` -> `gnewp --worker`)
-```bash
-# Legacy GNU Parallel: spawns 300 separate Python processes (1,935 ms for trivial math; minutes for RDKit/PyTorch!)
-parallel -j 6 'python3 score_ligand.py {}' :::: smiles_batch.txt > scores.txt
-
-# GNew Parallel --worker: spawns 6 persistent Python processes ONCE, streaming lines via stdin:
-gnewp -j 6 --worker 'python3 score_ligand_stream.py' < smiles_batch.txt > scores.txt
+```python
+# score_ligand_stream.py — Persistent --worker contract: ALWAYS loop over sys.stdin to EOF!
+import sys
+for line in sys.stdin:
+    smiles = line.rstrip("\n")
+    if smiles:
+        print(f"{smiles}\t{compute_score(smiles):.4f}", flush=True)
 ```
 
-#### Benchmark Sample: Python Scientific Evaluation Pool
-| Workload | `GNU parallel` (1 proc / item) | `gnewp --worker` (persistent pool) | Speedup |
-| :--- | ---: | ---: | ---: |
-| **200 Python Evaluations** (`-j 4`) | 1,215.0 ms | **31.0 ms** | **39.2× faster** |
-| **300 Python `math.sin` Evaluations** (`-j 6`) | 1,934.6 ms | **38.4 ms** | **50.3× faster** |
+```bash
+# Spawns 6 persistent Python workers ONCE (verified 300/300 outputs):
+gnewp -j 6 --worker python3 score_ligand_stream.py :::: smiles_batch.txt > scores.tsv
+```
+
+| Execution Mode (`300` Python Evaluations, `-j 6`) | Processes Spawned | Wall-Clock Time | Gain |
+| :--- | :---: | ---: | :--- |
+| `GNU parallel` per-item | 300 | 977.2 ms | Baseline (1.0×) |
+| `gnewp` per-item (strict apples-to-apples) | 300 | **497.7 ms** | **2.0× faster** orchestration |
+| **`gnewp --worker` (persistent pool)** | **6** | **17.6 ms** | **28.3×** vs. `gnewp` per-item (**55.5×** vs. GNU) |
 
 ---
 
 ### Use Case 4: Multi-GPU AI Inference, Cryo-EM & Molecular Docking (`--gpus` + `--vram-per-job`)
 
-With GNU Parallel on a 4-GPU workstation or DGX node, scientists resort to fragile modulo shell arithmetic (`CUDA_VISIBLE_DEVICES=$(( ({%} - 1) % 4 ))`) that knows nothing about how much free VRAM each GPU actually has—leading to `CUDA out of memory` crashes when a heavy job shares a card with an existing process.
+Modulo shell math (`CUDA_VISIBLE_DEVICES=$(( ({%} - 1) % 4 ))`) ignores live GPU memory usage and triggers `CUDA out of memory` crashes when multiple CUDA contexts initialize simultaneously.
 
-`gnewp` dynamically loads NVIDIA's `libnvidia-ml.so.1` at runtime (requiring **zero CUDA Toolkit dependencies** to compile or run on CPU-only machines), checks live free VRAM plus an optimistic in-flight reservation ledger, and binds `CUDA_VISIBLE_DEVICES` automatically.
+`gnewp` loads `libnvidia-ml.so.1` dynamically via `dlopen()` (zero CUDA Toolkit compile/runtime dependency on CPU hosts), tracks **per-launch 1.5s VRAM holds** so overlapping job completions and launches never clobber reservations during CUDA context spin-up, and binds `CUDA_VISIBLE_DEVICES` + `{gpu}` automatically:
 
-#### Production GPU Scheduling with `gnewp`
 ```bash
-# Launch up to 8 concurrent AlphaFold / Boltz / Cryo-EM jobs across all healthy GPUs,
-# guaranteeing each job at least 12 GiB of free VRAM before dispatch:
 gnewp -j 8 --gpus --vram-per-job 12G \
   --joblog docking_gpu.log --resume-failed \
   ./run_boltz_fold --input {} --out results/{/.}_gpu{gpu}.cif \
   ::: targets/*.yaml
 ```
-- `{gpu}` expands to the assigned physical device index (`0`, `1`, ...).
-- Child processes automatically inherit `CUDA_VISIBLE_DEVICES=<gpu>`.
-- If GPU 0 has 10 GiB free and GPU 1 has 24 GiB free, `gnewp` dispatches two 12 GiB jobs onto GPU 1 (accounting for CUDA initialization lag via its reservation ledger) and holds the 3rd job safely queued until VRAM frees up.
 
 ---
 
 ### Use Case 5: Apple Silicon Scientific Workstations (`--cores=perf` vs. `--cores=eff`)
 
-On Apple M-series Macs (M1–M5 Pro/Max/Ultra), saturating all cores indiscriminately with background batch jobs causes macOS UI/IDE audio/cursor stutter or pushes Unified Memory into SSD swap-death.
+On Apple M-series workstations, `--cores=eff` isolates background compression or transcoding onto Efficiency cores via `QOS_CLASS_UTILITY`, while `--cores=perf` steers latency-critical solvers onto Performance cores via `QOS_CLASS_USER_INITIATED` (on Linux, `gnewp` automatically respects `cgroups v2` and `SLURM_CPUS_ON_NODE` CPU quotas):
 
-#### Asymmetric P/E Core & Unified Memory Sympathy
 ```bash
-# 1. Background dataset compression / video transcoding pinned strictly to Efficiency (E) cores
-#    so Xcode / VS Code / Zoom / browser remain 100% responsive:
+# Background archive compression isolated to Apple Silicon Efficiency (E) cores:
 gnewp --cores=eff zstd -19 -T1 {} -o compressed/{/}.zst ::: raw_dumps/*.tar
 
-# 2. Latency-critical numerical solver pinned to high-clock Performance (P) cores,
-#    with automatic Unified Memory pressure guard active by default:
+# Numerical solver steered to Performance (P) cores with Unified Memory guard active:
 gnewp --cores=perf -k ./monte_carlo_pricer --seed {#} --input {} ::: scenarios/*.json > surface.jsonl
 ```
 
@@ -142,49 +132,42 @@ gnewp --cores=perf -k ./monte_carlo_pricer --seed {#} --input {} ::: scenarios/*
 
 ### Use Case 6: High-Throughput Log Analytics, NDJSON & Data Engineering (`--pipe`)
 
-When scanning multi-gigabyte uncompressed server logs, telemetry dumps, or CSV exports on NVMe storage, `gnewp --pipe` maps seekable files directly into virtual memory (`mmap` + `MADV_SEQUENTIAL`) and uses ARM NEON / x86 AVX2 SIMD byte scanners to slice exact newline-aligned `--block` chunks across single-threaded workers like `grep`, `awk`, or `jq`.
+For uncompressed server logs, NDJSON, or telemetry exports on seekable files, `gnewp --pipe` maps the file zero-copy (`mmap` + `MADV_SEQUENTIAL`) and uses ARM NEON / x86 AVX2 SIMD newline scanning to feed parallel workers at **over 3 GiB/s**:
 
-#### Drop-In Replacement (`parallel` -> `gnewp`)
 ```bash
-# Identical syntax — 3.6x higher throughput (over 2 GiB/s on M5 Max):
-gnewp -j 12 --pipe --block 16M grep -c ERROR < cluster_ingress_256m.log | awk '{s+=$1} END {print s}'
+# Strict apples-to-apples head-to-head (identical flags & exact match verification):
+gnewp -j 12 --pipe --block 16M grep -c ERROR < server_256m.log | awk '{s+=$1} END {print s}'
 ```
 
-#### Benchmark Sample: 254 MiB Server Log Stream (`--pipe --block 16M -j 12`)
-| Engine | Wall-Clock Time | Effective Throughput | Output Verification |
+| Engine (`256 MiB` Log Stream, `--pipe --block 16M -j 12`) | Wall-Clock Time | Effective Throughput | Verified Output |
 | :--- | ---: | ---: | :--- |
-| `GNU parallel 20261022` | 432.7 ms | 0.57 GiB/s | `2,560,000` matches |
-| **`gnewp 0.1.0` (NEON + `mmap`)** | **120.1 ms** | **2.07 GiB/s** | `2,560,000` matches (**3.6× faster**) |
+| `GNU parallel 20261022` | 271.9 ms | 0.92 GiB/s | `1,310,720` matches |
+| **`gnewp 0.2.0` (NEON + `mmap`)** | **80.2 ms** | **3.14 GiB/s** | `1,310,720` matches (**3.4× faster**) |
 
 ---
 
-### Use Case 7: Massive File Sweeps, CI Static Analysis & Hardware Timeline Profiling (`-0` + `--profile`)
+### Use Case 7: High-Frequency File Sweeps & Hardware Timeline Profiling (`-0` + `--profile`)
 
-Build systems, asset pipelines, checksum audits, and C/C++ static analysis sweeps (`clang-tidy`, `cppcheck`, `sha256sum`, ` sips`/`convert`) invoke thousands of short-lived executables. Because `gnewp` bypasses `/bin/sh -c` via `posix_spawnp` whenever no shell metacharacters are present—and exports Chrome Tracing / Perfetto JSON timelines via `--profile`—CI bottlenecks vanish and straggler tasks become immediately visible.
+Build sweeps, checksum audits, and static analysis (`clang-tidy`, `shasum`) invoke thousands of short-lived binaries. `posix_spawnp` shell-bypass eliminates `/bin/sh` overhead while `--profile` exports a Chrome Tracing / Perfetto JSON timeline (`ui.perfetto.dev`):
 
-#### Drop-In NUL-Safe Sweep + Perfetto Timeline Export
 ```bash
-# Audit thousands of build artifacts safely (handles spaces/newlines in filenames via -0)
-# AND record a hardware execution timeline for ui.perfetto.dev:
 find ./build -type f -name '*.o' -print0 \
   | gnewp -0 -j 12 -k --profile ci_audit_trace.json shasum -a 256 > checksums.sha256
 ```
 
-#### Benchmark Sample: High-Frequency Process Orchestration Overhead
-| Workload | `GNU parallel 20261022` | `gnewp 0.1.0` (`posix_spawnp`) | Speedup |
-| :--- | ---: | ---: | ---: |
-| **Cold 1-Job Startup** (`/usr/bin/true ::: 1`) | 174.0 ms (23.6 MiB RSS) | **7.5 ms (2.0 MiB RSS)** | **23.2× faster / 11.7× leaner** |
-| **400 Short Tasks** (`-j 8 /usr/bin/true`) | 1,470.0 ms | **83.0 ms** | **17.7× faster** |
-| **1,000 Short Tasks** (`-j 12 /usr/bin/true`) | 4,578.4 ms | **201.3 ms** | **22.7× faster** |
+| Apples-to-Apples Workload | `GNU parallel 20261022` | `gnewp 0.2.0` (`posix_spawnp`) | Gain |
+| :--- | ---: | ---: | :--- |
+| **Cold 1-Job Startup** (`/usr/bin/true ::: 1`) | 137.2 ms (23.6 MiB RSS) | **5.9 ms (2.0 MiB RSS)** | **23.3× faster / 11.5× leaner** |
+| **1,000 Short CLI Tasks** (`-j 12 /usr/bin/true`) | 2,643.3 ms | **146.7 ms** | **18.0× faster** |
 
 ---
 
 ## Quick Migration Cheat Sheet
 
-| If You Currently Run... | Drop-In `gnewp` Equivalent | Optional Modern Hardware Boost |
+| If You Currently Run... | `gnewp` Equivalent | Notes / Optional Hardware Boost |
 | :--- | :--- | :--- |
-| `parallel -j 8 cmd ::: *.dat` | `gnewp -j 8 cmd ::: *.dat` | Add `--cores=perf` or `--profile run.json` |
-| `parallel --pipe -L 4 cmd < r.fq` | `gnewp --pipe --fastq cmd < r.fq` | Add `--block 16M` for >1.2 GiB/s NEON/AVX2 I/O |
-| `parallel 'python3 f.py {}' ::: *` | `gnewp 'python3 f.py {}' ::: *` | Refactor to `gnewp --worker` for **40×–50×** speedup |
+| `parallel -j 8 cmd ::: *.dat` | `gnewp -j 8 cmd ::: *.dat` | Add `--cores=perf` (macOS) or `--profile run.json` |
+| `parallel --pipe -L 4 cmd < r.fq` | `gnewp --pipe --fastq cmd < r.fq` | Atomic 4-line SIMD cuts (`>2.2 GiB/s` with `--block 16M`) |
+| `parallel python3 f.py {} ::: *` | `gnewp python3 f.py {} ::: *` | **2.0× faster** as-is; refactor to `--worker` (`stdin` loop) for **55×** |
 | `parallel 'CUDA_VISIBLE_DEVICES=... cmd'` | `gnewp --gpus cmd ::: *` | Add `--vram-per-job 8G` for NVML OOM protection |
-| `parallel --joblog a.log --resume-failed ...` | `gnewp --joblog a.log --resume-failed ...` | Zero changes required |
+| `parallel --halt now,fail=1 ...` | `gnewp --halt now,fail=1 ...` | Propagates exact failing child exit status |

@@ -19,7 +19,38 @@ typedef enum {
     MOD_BASE_NO_EXT = 4  /* {/.} */
 } TemplateMod;
 
+static bool is_shell_only_builtin(RCRE_Slice word) {
+    static const char* const builtins[] = {
+        "exit", "cd", "export", "unset", "umask", "ulimit", "eval", "exec",
+        "set", "shift", "trap", "wait", "times", "return", "local", "readonly",
+        "source", ".", ":", "alias", "unalias", "type", "command", "builtin", "read"
+    };
+    for (size_t i = 0; i < sizeof(builtins) / sizeof(builtins[0]); ++i) {
+        if (rcre_slice_eq_cstr(word, builtins[i])) {
+            return true;
+        }
+    }
+    /* Leading KEY=VALUE environment assignment (e.g. OMP_NUM_THREADS=1 cmd) */
+    if (word.len > 1 && word.data[0] != '/' && word.data[0] != '.' && word.data[0] != '-') {
+        if (rcre_slice_find_byte(word, '=') != RCRE_NPOS) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool gnp_template_needs_shell(RCRE_Slice raw_cmd) {
+    RCRE_Slice trimmed = rcre_slice_trim_ascii(raw_cmd);
+    if (trimmed.len > 0) {
+        size_t ws = 0;
+        while (ws < trimmed.len && trimmed.data[ws] != ' ' && trimmed.data[ws] != '\t') {
+            ws++;
+        }
+        if (is_shell_only_builtin(rcre_slice_sub(trimmed, 0, ws))) {
+            return true;
+        }
+    }
+
     for (size_t i = 0; i < raw_cmd.len; ++i) {
         uint8_t c = raw_cmd.data[i];
         switch (c) {
@@ -30,6 +61,36 @@ bool gnp_template_needs_shell(RCRE_Slice raw_cmd) {
                 return true;
             default:
                 break;
+        }
+    }
+    return false;
+}
+
+bool gnp_tokens_need_shell(const RCRE_Slice* tokens, size_t num_tokens) {
+    if (!tokens || num_tokens == 0) return false;
+    if (num_tokens == 1) {
+        return gnp_template_needs_shell(tokens[0]);
+    }
+    /* When num_tokens > 1, the caller's shell already tokenized argv[]!
+       Only invoke /bin/sh if token[0] is a shell builtin/keyword or a token is a shell operator. */
+    RCRE_Slice t0 = tokens[0];
+    if (is_shell_only_builtin(t0) ||
+        rcre_slice_eq_cstr(t0, "if") || rcre_slice_eq_cstr(t0, "for") ||
+        rcre_slice_eq_cstr(t0, "while") || rcre_slice_eq_cstr(t0, "until") ||
+        rcre_slice_eq_cstr(t0, "case") || rcre_slice_eq_cstr(t0, "!")) {
+        return true;
+    }
+    for (size_t k = 0; k < num_tokens; ++k) {
+        RCRE_Slice tk = tokens[k];
+        if (tk.len == 0) continue;
+        if (rcre_slice_eq_cstr(tk, "|") || rcre_slice_eq_cstr(tk, "||") ||
+            rcre_slice_eq_cstr(tk, "&") || rcre_slice_eq_cstr(tk, "&&") ||
+            rcre_slice_eq_cstr(tk, ";") || rcre_slice_eq_cstr(tk, "(") ||
+            rcre_slice_eq_cstr(tk, ")") || tk.data[0] == '>' || tk.data[0] == '<' ||
+            rcre_slice_starts_with(tk, rcre_slice_from_cstr("2>")) ||
+            rcre_slice_starts_with(tk, rcre_slice_from_cstr("&>")) ||
+            tk.data[tk.len - 1] == ';') {
+            return true;
         }
     }
     return false;
@@ -87,8 +148,22 @@ static RCRE_Slice tmpl_apply_mod(RCRE_Slice val, TemplateMod mod) {
     return base;
 }
 
+static bool is_shell_safe_bareword(RCRE_Slice val) {
+    if (val.len == 0) return false;
+    for (size_t i = 0; i < val.len; ++i) {
+        uint8_t c = val.data[i];
+        bool ok = (c >= 'a' && c <= 'z') ||
+                  (c >= 'A' && c <= 'Z') ||
+                  (c >= '0' && c <= '9') ||
+                  c == '_' || c == '.' || c == '/' || c == ':' ||
+                  c == '@' || c == '%' || c == '+' || c == ',' || c == '-';
+        if (!ok) return false;
+    }
+    return true;
+}
+
 static bool tmpl_append_escaped(RCRE_StrBuilder* sb, RCRE_Slice val, bool shell_escape) {
-    if (!shell_escape) {
+    if (!shell_escape || is_shell_safe_bareword(val)) {
         return rcre_sb_append_slice(sb, val);
     }
     /* Safe POSIX single-quote wrapping: 'foo'\''bar' */
@@ -105,6 +180,78 @@ static bool tmpl_append_escaped(RCRE_StrBuilder* sb, RCRE_Slice val, bool shell_
         rem = rcre_slice_sub(rem, q + 1, rem.len);
     }
     return rcre_sb_append_byte(sb, '\'');
+}
+
+static bool tmpl_classify_inner(RCRE_Slice inner, bool* out_is_arg_ref, uint64_t* out_pos_idx, TemplateMod* out_mod) {
+    *out_is_arg_ref = false;
+    *out_pos_idx    = 0;
+    *out_mod        = MOD_NONE;
+
+    if (rcre_slice_eq_cstr(inner, "#") ||
+        rcre_slice_eq_cstr(inner, "%") ||
+        rcre_slice_eq_cstr(inner, "gpu")) {
+        return true;
+    }
+
+    size_t idx_end = 0;
+    while (idx_end < inner.len && inner.data[idx_end] >= '0' && inner.data[idx_end] <= '9') {
+        idx_end++;
+    }
+
+    uint64_t pos_idx = 0;
+    if (idx_end > 0) {
+        if (!rcre_slice_parse_u64(rcre_slice_sub(inner, 0, idx_end), &pos_idx) || pos_idx == 0) {
+            return false;
+        }
+    }
+
+    RCRE_Slice suffix = rcre_slice_sub(inner, idx_end, inner.len);
+    TemplateMod mod = MOD_NONE;
+    if (suffix.len == 0) {
+        mod = MOD_NONE;
+    } else if (rcre_slice_eq_cstr(suffix, ".")) {
+        mod = MOD_NO_EXT;
+    } else if (rcre_slice_eq_cstr(suffix, "/")) {
+        mod = MOD_BASENAME;
+    } else if (rcre_slice_eq_cstr(suffix, "//")) {
+        mod = MOD_DIRNAME;
+    } else if (rcre_slice_eq_cstr(suffix, "/.")) {
+        mod = MOD_BASE_NO_EXT;
+    } else {
+        return false;
+    }
+
+    *out_is_arg_ref = true;
+    *out_pos_idx    = pos_idx;
+    *out_mod        = mod;
+    return true;
+}
+
+bool gnp_template_has_placeholder(RCRE_Slice tmpl, bool* out_has_arg_ref) {
+    bool any_placeholder = false;
+    bool any_arg_ref     = false;
+    RCRE_Slice rem = tmpl;
+
+    while (rem.len > 0) {
+        size_t open = rcre_slice_find_byte(rem, '{');
+        if (open == RCRE_NPOS) break;
+        RCRE_Slice after_open = rcre_slice_sub(rem, open + 1, rem.len);
+        size_t close = rcre_slice_find_byte(after_open, '}');
+        if (close == RCRE_NPOS) break;
+
+        RCRE_Slice inner = rcre_slice_sub(after_open, 0, close);
+        bool is_arg = false;
+        uint64_t pos_idx = 0;
+        TemplateMod mod = MOD_NONE;
+        if (tmpl_classify_inner(inner, &is_arg, &pos_idx, &mod)) {
+            any_placeholder = true;
+            if (is_arg) any_arg_ref = true;
+        }
+        rem = rcre_slice_sub(after_open, close + 1, after_open.len);
+    }
+
+    if (out_has_arg_ref) *out_has_arg_ref = any_arg_ref;
+    return any_placeholder;
 }
 
 static bool tmpl_parse_placeholder(RCRE_Slice inner,
@@ -127,33 +274,11 @@ static bool tmpl_parse_placeholder(RCRE_Slice inner,
         return rcre_sb_append_i64(sb, (int64_t)ctx->gpu_id);
     }
 
-    /* Parse optional leading positive index: e.g. "" (all/1st) or "1", "2", ... */
-    size_t idx_end = 0;
-    while (idx_end < inner.len && inner.data[idx_end] >= '0' && inner.data[idx_end] <= '9') {
-        idx_end++;
-    }
-
-    uint64_t pos_idx = 0; /* 0 means unnumbered {} */
-    if (idx_end > 0) {
-        if (!rcre_slice_parse_u64(rcre_slice_sub(inner, 0, idx_end), &pos_idx) || pos_idx == 0) {
-            return true; /* Leave unrecognized brace literal intact */
-        }
-    }
-
-    RCRE_Slice suffix = rcre_slice_sub(inner, idx_end, inner.len);
+    bool is_arg = false;
+    uint64_t pos_idx = 0;
     TemplateMod mod = MOD_NONE;
-    if (suffix.len == 0) {
-        mod = MOD_NONE;
-    } else if (rcre_slice_eq_cstr(suffix, ".")) {
-        mod = MOD_NO_EXT;
-    } else if (rcre_slice_eq_cstr(suffix, "/")) {
-        mod = MOD_BASENAME;
-    } else if (rcre_slice_eq_cstr(suffix, "//")) {
-        mod = MOD_DIRNAME;
-    } else if (rcre_slice_eq_cstr(suffix, "/.")) {
-        mod = MOD_BASE_NO_EXT;
-    } else {
-        return true; /* Unknown brace content (e.g. awk '{print $1}') -> preserve! */
+    if (!tmpl_classify_inner(inner, &is_arg, &pos_idx, &mod) || !is_arg) {
+        return true; /* Leave unrecognized brace literal (e.g. awk '{print $1}') intact */
     }
 
     *out_matched = true;
@@ -237,4 +362,50 @@ size_t gnp_colsep_split(RCRE_Slice line,
     }
     out_cols[n++] = rem;
     return n;
+}
+
+RCRE_Slice* gnp_colsep_split_arena(RCRE_Slice line,
+                                   RCRE_Slice sep,
+                                   RCRE_Arena* arena,
+                                   size_t* out_ncols) {
+    if (!arena || !out_ncols) return nullptr;
+    *out_ncols = 0;
+
+    if (sep.len == 0) {
+        RCRE_Slice* single = (RCRE_Slice*)rcre_arena_alloc(arena, sizeof(RCRE_Slice), 8);
+        if (!single) return nullptr;
+        single[0]  = line;
+        *out_ncols = 1;
+        return single;
+    }
+
+    /* Fast exact count for single-byte delimiters via SIMD count_byte */
+    size_t cap = (sep.len == 1) ? (rcre_slice_count_byte(line, sep.data[0]) + 1) : 16;
+    if (cap == 0) cap = 1;
+
+    RCRE_Slice* cols = (RCRE_Slice*)rcre_arena_alloc(arena, cap * sizeof(RCRE_Slice), 8);
+    if (!cols) return nullptr;
+
+    size_t n = 0;
+    RCRE_Slice rem = line;
+    while (true) {
+        RCRE_SlicePair p = rcre_slice_split_once(rem, sep);
+        if (n >= cap) {
+            size_t next_cap = cap * 2;
+            RCRE_Slice* grown = (RCRE_Slice*)rcre_arena_alloc(arena, next_cap * sizeof(RCRE_Slice), 8);
+            if (!grown) return nullptr;
+            memcpy(grown, cols, n * sizeof(RCRE_Slice));
+            cols = grown;
+            cap  = next_cap;
+        }
+        if (!p.found) {
+            cols[n++] = rem;
+            break;
+        }
+        cols[n++] = p.head;
+        rem = p.tail;
+    }
+
+    *out_ncols = n;
+    return cols;
 }

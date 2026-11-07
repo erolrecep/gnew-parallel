@@ -1,12 +1,12 @@
 # GNU Parallel vs. GNew Parallel (`gnewp`)
 
-> **TL;DR:** **GNew Parallel (`gnewp`)** keeps the exact command-line grammar and muscle memory of **GNU Parallel** (`:::`, `::::`, `{}`, `{.}`, `{/}`, `--pipe`, `-k`, `--colsep`, `--joblog`, `--resume-failed`), while replacing ~15,000 lines of interpreted Perl 5 with a zero-dependency **ISO C23 + RCRE** native engine. The result is **3× to 50× faster execution** and an **11.7× smaller memory footprint**, plus native awareness of **Apple Silicon P/E cores**, **ARM NEON / x86 AVX2 SIMD**, **Linux cgroups v2 / Slurm**, and **NVIDIA NVML GPU VRAM**.
+> **TL;DR:** **GNew Parallel (`gnewp` v0.2.0)** preserves the core command-line grammar of **GNU Parallel** (`:::`, `::::`, `{}`, `{.}`, `{/}`, `--pipe`, `-k`, `--colsep`, `--joblog`, `--resume-failed`), while replacing ~15,000 lines of interpreted Perl 5 with a zero-dependency **ISO C23 + RCRE** native engine. On strict **apples-to-apples** workloads (spawning the exact same child processes), `gnewp` is **2.0× to 23.3× faster** at an **11.5× smaller memory footprint**, streams `--pipe` workloads at **up to 3.14 GiB/s**, and unlocks **28.3×–55.5× cold-start amortization** via persistent `--worker` pools alongside **Apple Silicon P/E QoS**, **Linux cgroups v2 / Slurm**, and **NVIDIA NVML GPU VRAM** scheduling.
 
 ---
 
-## 1. Near-Identical CLI: Muscle Memory Transfers 1:1
+## 1. Near-Identical CLI: Core Muscle Memory Transfers 1:1
 
-For everyday command orchestration, stream splitting, and HPC batch scripts, switching from `parallel` to `gnewp` requires **zero changes to your command templates or flags**:
+For single-node command orchestration, stream splitting, and HPC batch scripts within `gnewp`'s supported flag set, switching from `parallel` to `gnewp` requires **zero changes to your command templates**:
 
 | Task | GNU Parallel (Perl 5) | GNew Parallel (`gnewp`, ISO C23) | Syntax Change? |
 | :--- | :--- | :--- | :---: |
@@ -17,16 +17,11 @@ For everyday command orchestration, stream splitting, and HPC batch scripts, swi
 | **Basename / stem / dirname** | `echo {/} {/.} {//} {#} {%}` | `echo {/} {/.} {//} {#} {%}` | **None** |
 | **Keep strict stdout order** | `parallel -k -j 8 ./score ::: *.dat` | `gnewp -k -j 8 ./score ::: *.dat` | **None** |
 | **NUL-delimited (`find -print0`)** | `find . -print0 \| parallel -0 sha256sum` | `find . -print0 \| gnewp -0 sha256sum` | **None** |
-| **TSV / CSV column splitting** | `parallel --colsep '\t' cmd {1} {2} :::: a.tsv` | `gnewp --colsep '\t' cmd {1} {2} :::: a.tsv` | **None** |
+| **Wide TSV / CSV column splitting** | `parallel --colsep '\t' cmd {1} {24} :::: a.tsv` | `gnewp --colsep '\t' cmd {1} {24} :::: a.tsv` | **None** |
+| **Literal `awk` braces + auto-arg** | `parallel "awk '{print \$1}'" ::: *.txt` | `gnewp "awk '{print \$1}'" ::: *.txt` | **None** |
 | **Fault-tolerant checkpointing** | `parallel --joblog run.log --resume-failed ...` | `gnewp --joblog run.log --resume-failed ...` | **None** |
-| **Early halt & retries** | `parallel --retries 3 --halt now,fail=1 ...` | `gnewp --retries 3 --halt now,fail=1 ...` | **None** |
-| **Stdin `--pipe` block splitting** | `cat big.csv \| parallel --pipe --block 16M wc -l` | `cat big.csv \| gnewp --pipe --block 16M wc -l` | **None** |
-
-In local workstations, Docker/Apptainer containers, and single-node HPC allocations, you can drop `gnewp` directly into existing scripts via:
-
-```bash
-alias parallel='gnewp'
-```
+| **Early halt & exact exit status** | `parallel --retries 2 --halt now,fail=1 ...` | `gnewp --retries 2 --halt now,fail=1 ...` | **None** |
+| **Stdin `--pipe` block splitting** | `cat big.log \| parallel --pipe --block 16M grep -c ERR` | `cat big.log \| gnewp --pipe --block 16M grep -c ERR` | **None** |
 
 ### Supported Replacement Tokens Side-by-Side
 
@@ -37,99 +32,88 @@ alias parallel='gnewp'
 | `{/}` | `/data/raw/sample_09.bam` | `sample_09.bam` | `sample_09.bam` |
 | `{//}` | `/data/raw/sample_09.bam` | `/data/raw` | `/data/raw` |
 | `{/.}` | `/data/raw/sample_09.bam` | `sample_09` | `sample_09` |
-| `{1}`..`{N}` | Positional source / `--colsep` column | Supported (incl. `{1/.}`, `{2/}`) | Supported (incl. `{1/.}`, `{2/}`) |
+| `{1}`..`{N}` | Positional source / `--colsep` column (unlimited `N`) | Supported (incl. `{1/.}`, `{24/}`) | Supported (incl. `{1/.}`, `{24/}`) |
 | `{#}` | 1-based job sequence number | `1`, `2`, `3`, ... | `1`, `2`, `3`, ... |
 | `{%}` | 1-based concurrent worker slot ID | `1` .. `J` | `1` .. `J` |
 | `{gpu}` | Hardware GPU index assigned to job | *Manual shell math required* | **Native (`0`, `1`, ... + `CUDA_VISIBLE_DEVICES`)** |
 
 ---
 
-## 2. Why `gnewp` Is Dramatically Faster: Under the Hood
+## 2. Why `gnewp` Is Faster: Architectural Breakdown
 
-GNU Parallel was designed in an era of dual-core x86 servers, spinning disks, and ubiquitous Perl 5 installations. On modern 16–192 core CPUs, NVMe RAIDs, Apple Silicon Unified Memory, and multi-GPU nodes, Perl's architecture hits four fundamental walls that `gnewp` eliminates:
-
-| Subsystem | GNU Parallel (`20261022`, Perl 5) | GNew Parallel (`0.1.0`, ISO C23 + RCRE 1.1) | Real-World Impact |
+| Subsystem | GNU Parallel (`20261022`, Perl 5) | GNew Parallel (`0.2.0`, ISO C23 + RCRE 1.1) | Real-World Impact |
 | :--- | :--- | :--- | :--- |
-| **Runtime & Memory** | Interpreted Perl 5 VM, regex engine, dynamic hash/string allocations (**~23.6 MiB RSS**) | Ahead-of-time `-O3` native binary + `RCRE_Arena` O(1) bump-pointer scratchpads (**~2.0 MiB RSS**) | **23.2× faster cold start**, **11.7× less RAM**, zero GC/malloc jitter |
-| **Process Spawning** | Wraps *every* command in `/bin/sh -c` with complex eval/quoting overhead | Automatic **Shell-Bypass** via `posix_spawnp()` whenever no shell metacharacters are present | **17.7×–22.7× higher task/sec throughput** on short jobs |
-| **Ordered Output (`-k`)** | Allocates temporary `/tmp/par*` files on *every single job*, hammering filesystem metadata | Single-threaded `kqueue`/`epoll` reactor with **64 KiB RAM ring buffer per slot** (spills to unlinked file only if > 64 KiB) | Zero `/tmp` inode storms on 100,000-job runs |
-| **`--pipe` Stream Splitting** | Scalar Perl buffered reads & copies across user-space buffers | **Zero-copy `mmap()`** + **ARM NEON / x86 AVX2 SIMD** `find_byte` vector scans (`--fastq`, `--fasta`, `--recend`) | **1.23–2.07 GiB/s** stream throughput (**2.9×–3.9× faster**) |
-| **CPU Topology & Quotas** | Counts logical OS threads blindly; unaware of P/E core asymmetry or cgroup v2 throttling | Native **Apple Silicon P/E QoS** (`--cores=perf\|eff`), **Linux cgroups v2** (`cpu.max`), **`SLURM_CPUS_ON_NODE`**, & RAM pressure guard | Prevents container CPU thrashing and swap-death OOMs |
-| **GPU & Interpreter Workloads** | Blind to GPUs; spawns a fresh Python/CUDA process per input item | Dynamic `dlopen("libnvidia-ml.so.1")` **VRAM-gated scheduling** (`--gpus --vram-per-job`) + **`--worker`** persistent pools | **39×–50× faster** Python tasks; zero accidental CUDA OOM crashes |
+| **Runtime & Memory** | Interpreted Perl 5 VM, regex engine, dynamic hash/string allocations (**23.6 MiB RSS**) | Ahead-of-time `-O3` native binary + `RCRE_Arena` O(1) bump-pointer scratchpads (**2.0 MiB RSS**) | **23.3× faster cold start**, **11.5× less RAM**, zero GC/malloc jitter |
+| **Process Spawning** | Wraps *every* command in `/bin/sh -c` with Perl quoting/eval overhead | Automatic **Shell-Bypass** via `posix_spawnp()` whenever no shell metacharacters/builtins are present | **18.0× higher task/sec throughput** on short CLI jobs |
+| **Ordered Output (`-k`)** | Allocates temporary `/tmp/par*` files on *every single job*, hammering filesystem metadata | Single-threaded `kqueue`/`epoll` reactor with **64 KiB RAM slab per slot** (spills to unlinked file only if > 64 KiB, with `ENOSPC` verification) | Zero `/tmp` inode storms on 100,000-job runs |
+| **`--pipe` Stream Splitting** | Scalar Perl buffered reads & copies across user-space buffers | **Zero-copy `mmap()`** + **ARM NEON / x86 AVX2 SIMD** `find_byte` vector scans (`--fastq`, `--fasta`, `--recend`) | **2.25–3.14 GiB/s** stream throughput (**3.4×–3.6× faster**) |
+| **CPU Topology & Quotas** | Counts logical OS threads; unaware of Apple Silicon P/E asymmetry or cgroup v2 throttling | Native **Apple Silicon P/E QoS** (`--cores=perf\|eff`), **Linux cgroups v2** (`cpu.max`), **`SLURM_CPUS_ON_NODE`**, & RAM pressure guard | Prevents container CPU thrashing and swap-death OOMs |
+| **GPU & Interpreter Workloads** | Blind to GPUs; spawns a fresh Python/CUDA process per input item | Dynamic `dlopen("libnvidia-ml.so.1")` **VRAM-gated scheduling** (per-launch 1.5s hold ledger) + **`--worker`** persistent pools with `FIONREAD` EOF verification | **28.3×–55.5× faster** Python batches; zero silent data loss or CUDA OOMs |
 
 ---
 
-## 3. Empirical Head-to-Head Benchmarks
+## 3. Audited Head-to-Head Benchmarks (`make bench`)
 
-All measurements below were recorded back-to-back on the exact same machine:
-- **Hardware:** Apple M5 Max (18 logical cores: 6 Performance + 12 Efficiency, 128 GiB Unified Memory)
-- **Software:** `GNU parallel 20261022` vs. `gnewp 0.1.0 [RCRE 1.1.0 | ARM NEON 128-bit]` compiled with `Apple clang -std=c2x -O3`
+Every figure below is produced by [`benchmarks/bench_vs_gnu.sh`](./benchmarks/bench_vs_gnu.sh) (`make bench`), taking multi-run medians and **asserting exact output parity** (`cmp -s`, line counts, and match counts) on every workload:
+- **Hardware:** Apple M5 Max (Darwin `arm64`, 128 GiB Unified Memory)
+- **Software:** `GNU parallel 20261022` vs. `gnewp 0.2.0 [RCRE 1.1.0 | ARM NEON 128-bit]` (`Apple clang -std=c2x -O3`)
 
-### Summary Table
+### 3.1 Part A — Strict Apples-to-Apples Orchestration (Identical Child Process Count)
 
-| Benchmark Workload | GNU Parallel (`20261022`) | GNew Parallel (`0.1.0`) | Speedup / Gain |
+In Part A, both `GNU parallel` and `gnewp` spawn the **exact same number of child processes** and execute the exact same computation:
+
+| Apples-to-Apples Workload | GNU Parallel (`20261022`) | GNew Parallel (`0.2.0`) | Speedup / Gain |
 | :--- | ---: | ---: | ---: |
-| **Cold Startup Latency** (`1` job: `/usr/bin/true ::: 1`) | 174.0 ms | **7.5 ms** | **23.2× faster** |
-| **Peak Orchestrator Memory (RSS)** (`/usr/bin/time -l`) | 24,128 KiB (23.6 MiB) | **2,064 KiB (2.0 MiB)** | **11.7× smaller** |
-| **400 Short Tasks** (`-j 8 /usr/bin/true`) | 1,470.0 ms | **83.0 ms** | **17.7× faster** |
-| **1,000 Short Tasks** (`-j 12 /usr/bin/true :::: list.txt`) | 4,578.4 ms | **201.3 ms** | **22.7× faster** |
-| **Cartesian `50 × 8` + Path Modifiers** (`-j 12 -k '{1/.}:{2}'`) | 1,926.2 ms | **102.4 ms** | **18.8× faster** |
-| **500-Row TSV `--colsep '\t'`** (`-j 12 -k`, `/bin/sh` forced) | 2,705.1 ms | **418.7 ms** | **6.5× faster** |
-| **128 MiB FASTQ `--pipe`** (`--block 8M -j 8 wc -l`, 3.14M lines) | 312.0 ms (0.40 GiB/s) | **80.0 ms (1.56 GiB/s)** | **3.9× faster** |
-| **230 MiB FASTQ `--pipe`** (`--block 16M -j 12 wc -l`, 6.29M lines) | 532.7 ms (0.42 GiB/s) | **182.0 ms (1.23 GiB/s)** | **2.9× faster** |
-| **254 MiB Server Log `--pipe`** (`--block 16M -j 12 grep -c ERROR`) | 432.7 ms (0.57 GiB/s) | **120.1 ms (2.07 GiB/s)** | **3.6× faster** |
-| **200 Python Tasks** (`-j 4`, persistent `--worker` vs. per-item) | 1,215.0 ms | **31.0 ms** | **39.2× faster** |
-| **300 Python Math Evaluations** (`-j 6`, `--worker` vs. per-item) | 1,934.6 ms | **38.4 ms** | **50.3× faster** |
+| **Cold Startup Latency** (`1` job: `/usr/bin/true ::: 1`) | 137.2 ms | **5.9 ms** | **23.3× faster** |
+| **Peak Orchestrator Memory (RSS)** (`/usr/bin/time -l`) | 24,160 KiB (23.6 MiB) | **2,096 KiB (2.0 MiB)** | **11.5× leaner** |
+| **1,000 Short CLI Tasks** (`-j 12 /usr/bin/true :::: list_1000.txt`) | 2,643.3 ms | **146.7 ms** | **18.0× faster** |
+| **Cartesian `50 × 8` + Path Modifiers** (`-j 12 -k echo '{1/.}:{2}'`, 400 jobs) | 1,096.2 ms | **237.6 ms** | **4.6× faster** |
+| **500-Row TSV Cohort** (`--colsep '\t' -j 12 -k`, `/bin/sh` active on both) | 1,344.4 ms | **153.2 ms** | **8.8× faster** |
+| **256 MiB Server Log `--pipe`** (`--block 16M -j 12 grep -c ERROR`, 1.31M matches) | 271.9 ms (0.92 GiB/s) | **80.2 ms (3.14 GiB/s)** | **3.4× faster** |
+| **300 Per-Item Python Tasks** (`-j 6`, 300 `python3` spawns in both engines) | 977.2 ms | **497.7 ms** | **2.0× faster** |
+
+> **Note on Shell-Active Parity (500-Row TSV):** The TSV benchmark uses `'printf "%s|%s|%s\n" {1} {2/.} {3}'`, forcing **both** engines through `/bin/sh -c` on all 500 tasks (`cmp -s` verified byte-identical stdout). Even without `posix_spawnp` shell-bypass, `gnewp` finishes **8.8× faster** (`153.2 ms` vs. `1,344.4 ms`) thanks to zero-copy `RCRE_Slice` column splitting, O(1) arena memory, and in-RAM `-k` output slabs.
+
+### 3.2 Part B — Domain Extensions & Cold-Start Amortization (`--fastq` & `--worker`)
+
+Part B measures capabilities where `gnewp` changes the execution model to solve scientific bottlenecks that legacy per-item spawning or line-naive splitting cannot address cleanly:
+
+| Domain Extension Workload | Baseline (`GNU parallel` / Per-Item) | GNew Parallel (`0.2.0`) | Measured Gain & Notes |
+| :--- | ---: | ---: | :--- |
+| **192 MiB Atomic 4-Line FASTQ** (`--pipe --fastq --block 16M -j 12 wc -l`, 4.72M lines) | 268.5 ms (0.62 GiB/s, `--pipe -L 4`*) | **74.3 ms (2.25 GiB/s)** | **3.6× faster** + guaranteed 0 split FASTQ reads |
+| **300 Python Math Tasks via `--worker`** (`-j 6`: **6 persistent workers** vs. **300 spawns**) | 497.7 ms (`gnewp` 300 spawns)<br>977.2 ms (`GNU` 300 spawns) | **17.6 ms** (`6` persistent procs, 300/300 verified) | **28.3×** vs. `gnewp` per-item<br>**55.5×** vs. `GNU` per-item |
+
+*\*Important FASTQ Correctness Note:* `GNU parallel` has **no** built-in `--fastq` parser. Its `--pipe -L 4` flag resets line counting at `--block` boundaries and **can split a 4-line FASTQ read in half** when record lengths vary (unless paired with slow `--recstart` regexes). For strict apples-to-apples `--pipe` throughput without format-specific semantics, refer to the **256 MiB Server Log `--pipe`** benchmark (**3.14 GiB/s vs. 0.92 GiB/s, 3.4× faster**).
 
 ### Visual Latency Comparison (Lower Is Better)
 
 ```text
-1,000 Short Tasks (-j 12 /usr/bin/true)
-  GNew Parallel  [█░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░]   201 ms  (22.7x faster)
-  GNU Parallel   [████████████████████████████████████████] 4,578 ms
+1,000 Short Tasks (-j 12 /usr/bin/true, 1,000 spawns each)
+  GNew Parallel  [██░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░]   147 ms  (18.0x faster)
+  GNU Parallel   [████████████████████████████████████████] 2,643 ms
 
-Cartesian 50x8 + {1/.} Path Modifiers (-j 12 -k)
-  GNew Parallel  [██░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░]   102 ms  (18.8x faster)
-  GNU Parallel   [████████████████████████████████████████] 1,926 ms
+500-Row TSV Cohort (--colsep '\t' -j 12 -k, /bin/sh on both)
+  GNew Parallel  [█████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░]   153 ms  (8.8x faster)
+  GNU Parallel   [████████████████████████████████████████] 1,344 ms
 
-254 MiB Log Stream --pipe (--block 16M -j 12 -> grep -c)
-  GNew Parallel  [███████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░]   120 ms  (2.07 GiB/s)
-  GNU Parallel   [████████████████████████████████████████]   433 ms  (0.57 GiB/s)
+256 MiB Server Log --pipe (--block 16M -j 12 -> grep -c ERROR)
+  GNew Parallel  [████████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░]    80 ms  (3.14 GiB/s)
+  GNU Parallel   [████████████████████████████████████████]   272 ms  (0.92 GiB/s)
 
-300 Python Scientific Evaluations (-j 6)
-  GNew Parallel  [█░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░]    38 ms  (--worker pool)
-  GNU Parallel   [████████████████████████████████████████] 1,935 ms  (spawn per item)
-```
-
-> **Note on the 500-Row TSV Benchmark:** Even when a command contains shell redirection/metacharacters (forcing `gnewp` to disable its `posix_spawnp` shell-bypass and invoke `/bin/sh -c` on every single job just like GNU Parallel), `gnewp` still finishes **6.5× faster** (`418.7 ms` vs. `2,705.1 ms`) purely from zero-copy `RCRE_Slice` parsing, `O(1)` arena memory management, and its single-threaded `kqueue` reactor.
-
-### Reproduce on Your Machine
-
-Run the built-in benchmark harness directly from the repository root:
-
-```bash
-make bench
+300 Python Tasks (-j 6: 300 spawns vs. 6 persistent --worker procs)
+  gnewp --worker [█░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░]    18 ms  (6 persistent procs)
+  gnewp per-item [████████████████████░░░░░░░░░░░░░░░░░░░░]   498 ms  (300 spawns, 2.0x vs GNU)
+  GNU per-item   [████████████████████████████████████████]   977 ms  (300 spawns)
 ```
 
 ---
 
-## 4. What `gnewp` Adds Beyond GNU Parallel
+## 4. Honest Compatibility Scope
 
-While maintaining drop-in syntax compatibility for standard flags, `gnewp` unlocks capabilities that Perl GNU Parallel cannot offer natively:
+As systems engineers, we document crisp operational boundaries so you know exactly when `alias parallel='gnewp'` is a drop-in upgrade and when to keep Perl `parallel`:
 
-1. **Apple Silicon Asymmetric Core Steering (`--cores=perf|eff|all`):**
-   Pin heavy numeric jobs to Performance cores (`--cores=perf`) or isolate background batch transcoding/compression onto Efficiency cores (`--cores=eff`) via Mach QoS so your workstation UI never stutters.
-2. **Native Bioinformatics Stream Awareness (`--fasta` & `--fastq`):**
-   Instead of error-prone `parallel --pipe -L 4` (which breaks on multi-line FASTA records and runs in scalar Perl), `gnewp --pipe --fastq` and `gnewp --pipe --fasta` use SIMD newline/header scanning to guarantee atomic sequence records at >1.2 GiB/s.
-3. **VRAM-Aware NVIDIA GPU Scheduling (`--gpus` & `--vram-per-job`):**
-   Queries live free GPU memory via `dlopen("libnvidia-ml.so.1")` (zero CUDA Toolkit compile dependency), tracks an optimistic launch-lag VRAM reservation ledger, and injects `CUDA_VISIBLE_DEVICES` + `{gpu}` automatically.
-4. **Hardware Timeline Profiling (`--profile trace.json` / `report.html`):**
-   Powered by `rcre_prof`, export a zero-overhead Chrome Tracing / Perfetto timeline (`ui.perfetto.dev`) or standalone HTML dashboard showing exact job concurrency, straggler tasks, and I/O bandwidth.
-
----
-
-## 5. Honest Compatibility Scope
-
-As systems engineers, we believe in crisp operational boundaries:
-- **Where `gnewp` is a 100% drop-in upgrade (95%+ of workflows):** Local multi-core workstations (macOS & Linux), Docker/Kubernetes/Apptainer jobs, single-node Slurm/PBS/LSF batch scripts, bioinformatics `--pipe` streams, file conversion/build pipelines, and multi-GPU workstations/nodes.
-- **Where legacy Perl GNU Parallel differs:** `gnewp` intentionally omits inline Perl code evaluation blocks (`{= s/foo/bar/ =}`) and legacy `--sshlogin` SSH node multiplexing (in modern HPC clusters, multi-node distribution should be delegated to `srun` / Flux / MPI launching one `gnewp` daemonless orchestrator per allocated node).
+- **100% Supported Core Workflows:** `:::`, `::::`, `stdin`, `-0`/`--null`, `--colsep` (unlimited columns), `{}`, `{.}`, `{/}`, `{//}`, `{/.}`, `{1}`..`{N}`, `{#}`, `{%}`, `{gpu}`, `-j`/`--jobs`, `-k`/`--keep-order`, `-u`/`--ungroup`, `--pipe`/`--pipepart`, `--block`, `--recend`, `--fasta`, `--fastq`, `--worker`, `--retries`, `--halt <soon|now>,fail=1` (matching GNU Parallel's exact exit code rules), `--joblog` (matching GNU Parallel's `:` localhost TSV format), `--resume`, `--resume-failed`, `--cores=perf|eff|all`, `--gpus`, `--vram-per-job`, `--profile`, `--bar`/`--eta`, `--shell`, `--dry-run`.
+- **Intentionally Omitted Legacy / Multi-Node Flags:**
+  - **Formatting & Batching:** `--tag` / `--tagstring`, `-X` / `-m` / `--xargs` multi-arg packing, `-N` multi-record args, `--csv`, `--header`.
+  - **Timing & Locks:** `--delay`, `--timeout`, `--semaphore` (`sem`), `--tmux`, `--cat`, `--fifo`.
+  - **Perl & Remote SSH:** `{= perl =}` inline Perl blocks, `--env`, and `-S` / `--sshlogin` remote SSH multiplexing (on multi-node Slurm/Flux clusters, launch one daemonless `gnewp` per node via `srun`).

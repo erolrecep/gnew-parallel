@@ -76,6 +76,9 @@ int main(void) {
 
         RCRE_Slice tmpl = rcre_slice_from_parts(tmpl_buf, tlen);
         (void)gnp_template_needs_shell(tmpl);
+        bool has_arg_ref = false;
+        bool has_any_ph  = gnp_template_has_placeholder(tmpl, &has_arg_ref);
+        if (has_arg_ref) assert(has_any_ph);
         RCRE_Slice exp0 = gnp_template_expand(tmpl, &ctx, false, arena);
         RCRE_Slice exp1 = gnp_template_expand(tmpl, &ctx, true, arena);
         (void)exp0;
@@ -83,8 +86,13 @@ int main(void) {
 
         RCRE_Slice cols[16];
         size_t sep_len = (size_t)(xorshift64(&rng) % 5);
-        size_t ncols = gnp_colsep_split(args[0], rcre_slice_sub(args[1], 0, sep_len), cols, 16);
+        RCRE_Slice sep = rcre_slice_sub(args[1], 0, sep_len);
+        size_t ncols = gnp_colsep_split(args[0], sep, cols, 16);
         assert(ncols <= 16);
+
+        size_t dyn_ncols = 0;
+        RCRE_Slice* dyn_cols = gnp_colsep_split_arena(args[0], sep, arena, &dyn_ncols);
+        assert(dyn_cols != nullptr && dyn_ncols >= 1);
 
         size_t blk = (size_t)(xorshift64(&rng) % (slen + 64)) + 1;
         GNP_SplitMode mode = (GNP_SplitMode)(it % 4);
