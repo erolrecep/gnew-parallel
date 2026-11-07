@@ -2,7 +2,7 @@
 ## *A 5-Page Systems Engineering Guide to Topology-, SIMD-, and Accelerator-Aware Task Orchestration in ISO C23 & RCRE*
 
 > **Author**: Recep Erol, PhD  
-> **Download Printable Edition**: [**📥 Download 5-Page PDF E-Book**](https://github.com/erolrecep/gnew-parallel/raw/main/docs/GNew_Parallel_Scientific_Resource_Management_EBook.pdf) ([View in Repo](./GNew_Parallel_Scientific_Resource_Management_EBook.pdf))  
+> **Download Printable Edition**: [**📥 Download 5-Page PDF E-Book**](./GNew_Parallel_Scientific_Resource_Management_EBook.pdf?raw=1) ([View in Repo](./GNew_Parallel_Scientific_Resource_Management_EBook.pdf))  
 > **Target Audience**: Computational Scientists, Bioinformatics & AI/ML Researchers, HPC Administrators, and Systems Engineers.
 
 ---
