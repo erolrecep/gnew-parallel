@@ -4,6 +4,9 @@
 
 `gnewp` preserves the zero-daemon Unix CLI ergonomics of GNU Parallel (`:::`, `::::`, `--pipe`, `{}`, `{.}`, `{/}`, `--joblog`, `--resume-failed`, `-k`) while replacing the ~15,000-line Perl 5 interpreter core with a zero-dependency **ISO C23** systems engine powered by [**RCRE**](https://github.com/erolrecep/rcre).
 
+> 📖 **5-Page Technical E-Book:** ***GNew Parallel for Efficient Resource Management for Scientific Computing***  
+> [**📥 Download PDF**](https://github.com/erolrecep/gnew-parallel/raw/main/docs/GNew_Parallel_Scientific_Resource_Management_EBook.pdf) &bull; [**Read Online (`docs/EBOOK.md`)**](./docs/EBOOK.md) &bull; [**View PDF in Repo**](./docs/GNew_Parallel_Scientific_Resource_Management_EBook.pdf)
+
 ---
 
 ## Core Architectural Pillars
@@ -28,6 +31,7 @@
 
 ## Documentation & Benchmarks
 
+- [**📥 5-Page Technical E-Book (PDF Download)**](https://github.com/erolrecep/gnew-parallel/raw/main/docs/GNew_Parallel_Scientific_Resource_Management_EBook.pdf) ([Markdown Edition](./docs/EBOOK.md)) — *GNew Parallel for Efficient Resource Management for Scientific Computing*: why ISO C23 & RCRE were selected, the reactor/SIMD/NVML backbone, and getting started recipes.
 - [**GNU Parallel vs. GNew Parallel (`comparison.md`)**](./comparison.md) — Side-by-side CLI syntax equivalence, architectural breakdown, and full head-to-head benchmark tables (**3× to 50× faster**, **11.7× lower RAM**).
 - [**Real-World Production Workflows (`real_world_usage.md`)**](./real_world_usage.md) — Why `gnewp` works as a drop-in replacement across bioinformatics, NGS cohorts, multi-GPU AI/Cryo-EM, Apple Silicon workstations, and high-throughput log pipelines.
 
