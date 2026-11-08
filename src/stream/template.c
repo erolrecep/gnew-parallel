@@ -19,15 +19,22 @@ typedef enum {
     MOD_BASE_NO_EXT = 4  /* {/.} */
 } TemplateMod;
 
-static bool is_shell_only_builtin(RCRE_Slice word) {
-    static const char* const builtins[] = {
+/*
+ * Unified shell-detection rules. A single keyword table and a single
+ * metacharacter scan feed BOTH public entry points (raw-string and token-array)
+ * so the two can never disagree about the same input.
+ */
+static bool shell_special_word(RCRE_Slice word) {
+    static const char* const keywords[] = {
+        /* POSIX shell builtins that require a shell to execute */
         "exit", "cd", "export", "unset", "umask", "ulimit", "eval", "exec",
         "set", "shift", "trap", "wait", "times", "return", "local", "readonly",
         "source", ".", ":", "alias", "unalias", "type", "command", "builtin", "read",
+        /* Shell control keywords */
         "if", "for", "while", "until", "case", "!"
     };
-    for (size_t i = 0; i < sizeof(builtins) / sizeof(builtins[0]); ++i) {
-        if (rcre_slice_eq_cstr(word, builtins[i])) {
+    for (size_t i = 0; i < sizeof(keywords) / sizeof(keywords[0]); ++i) {
+        if (rcre_slice_eq_cstr(word, keywords[i])) {
             return true;
         }
     }
@@ -40,21 +47,11 @@ static bool is_shell_only_builtin(RCRE_Slice word) {
     return false;
 }
 
-bool gnp_template_needs_shell(RCRE_Slice raw_cmd) {
-    RCRE_Slice trimmed = rcre_slice_trim_ascii(raw_cmd);
-    if (trimmed.len > 0) {
-        size_t ws = 0;
-        while (ws < trimmed.len && trimmed.data[ws] != ' ' && trimmed.data[ws] != '\t') {
-            ws++;
-        }
-        if (is_shell_only_builtin(rcre_slice_sub(trimmed, 0, ws))) {
-            return true;
-        }
-    }
-
-    for (size_t i = 0; i < raw_cmd.len; ++i) {
-        uint8_t c = raw_cmd.data[i];
-        if (c == '#' && (i == 0 || raw_cmd.data[i - 1] == ' ' || raw_cmd.data[i - 1] == '\t')) {
+/* Shell metacharacters (and word-initial '#') anywhere in a command string */
+static bool shell_metachar_present(const uint8_t* data, size_t len) {
+    for (size_t i = 0; i < len; ++i) {
+        uint8_t c = data[i];
+        if (c == '#' && (i == 0 || data[i - 1] == ' ' || data[i - 1] == '\t')) {
             return true; /* POSIX shell comment: # at start of word */
         }
         switch (c) {
@@ -70,6 +67,22 @@ bool gnp_template_needs_shell(RCRE_Slice raw_cmd) {
     return false;
 }
 
+bool gnp_template_needs_shell(RCRE_Slice raw_cmd) {
+    if (!raw_cmd.data || raw_cmd.len == 0) return false;
+    if (shell_metachar_present(raw_cmd.data, raw_cmd.len)) {
+        return true;
+    }
+    RCRE_Slice trimmed = rcre_slice_trim_ascii(raw_cmd);
+    if (trimmed.len > 0) {
+        size_t ws = 0;
+        while (ws < trimmed.len && trimmed.data[ws] != ' ' && trimmed.data[ws] != '\t') {
+            ws++;
+        }
+        return shell_special_word(rcre_slice_sub(trimmed, 0, ws));
+    }
+    return false;
+}
+
 bool gnp_tokens_need_shell(const RCRE_Slice* tokens, size_t num_tokens) {
     if (!tokens || num_tokens == 0) return false;
     if (num_tokens == 1) {
@@ -77,7 +90,7 @@ bool gnp_tokens_need_shell(const RCRE_Slice* tokens, size_t num_tokens) {
     }
     /* When num_tokens > 1, the caller's shell already tokenized argv[]!
        Only invoke /bin/sh if token[0] is a shell builtin/keyword or a token is a shell operator. */
-    if (is_shell_only_builtin(tokens[0])) {
+    if (shell_special_word(tokens[0])) {
         return true;
     }
     for (size_t k = 0; k < num_tokens; ++k) {
@@ -103,17 +116,22 @@ static RCRE_Slice tmpl_strip_trailing_slashes(RCRE_Slice s) {
     return s;
 }
 
+/* Extension-strip helper shared by {.} and {/.} (dot must sit after the last '/') */
+static RCRE_Slice tmpl_strip_extension(RCRE_Slice val) {
+    size_t dot   = rcre_slice_rfind_byte(val, '.');
+    size_t slash = rcre_slice_rfind_byte(val, '/');
+    if (dot != RCRE_NPOS && (slash == RCRE_NPOS || dot > slash + 1)) {
+        return rcre_slice_sub(val, 0, dot);
+    }
+    return val;
+}
+
 static RCRE_Slice tmpl_apply_mod(RCRE_Slice val, TemplateMod mod) {
     if (mod == MOD_NONE) {
         return val;
     }
     if (mod == MOD_NO_EXT) {
-        size_t dot   = rcre_slice_rfind_byte(val, '.');
-        size_t slash = rcre_slice_rfind_byte(val, '/');
-        if (dot != RCRE_NPOS && (slash == RCRE_NPOS || dot > slash + 1)) {
-            return rcre_slice_sub(val, 0, dot);
-        }
-        return val;
+        return tmpl_strip_extension(val);
     }
 
     RCRE_Slice clean = tmpl_strip_trailing_slashes(val);

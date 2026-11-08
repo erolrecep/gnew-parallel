@@ -142,7 +142,9 @@ GNP_PipeReader* gnp_pipe_reader_open(int stdin_fd,
                                      RCRE_Slice rec_end,
                                      RCRE_Arena* perm_arena) {
     if (!perm_arena) return nullptr;
-    if (block_bytes < 4096) block_bytes = 4096;
+    /* Honor the requested --block as the cut target (GNU parity, even < 4 KiB),
+       but floor the read buffer at 4 KiB to avoid pathological read() storms. */
+    size_t buf_bytes = (block_bytes < 4096) ? 4096 : block_bytes;
 
     GNP_PipeReader* pr = (GNP_PipeReader*)rcre_arena_alloc(perm_arena, sizeof(GNP_PipeReader), 64);
     if (!pr) return nullptr;
@@ -176,7 +178,7 @@ GNP_PipeReader* gnp_pipe_reader_open(int stdin_fd,
     }
 
     /* Streaming buffer for live pipes */
-    pr->stream_cap = block_bytes * 2;
+    pr->stream_cap = buf_bytes * 2;
     pr->stream_buf = (uint8_t*)malloc(pr->stream_cap);
     if (!pr->stream_buf) {
         return nullptr;

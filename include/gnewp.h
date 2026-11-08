@@ -31,7 +31,7 @@ typedef struct GNP_Fd {
 } GNP_Fd;
 
 #define GNP_FD_INVALID ((GNP_Fd){ .raw = -1 })
-#define GNEWP_VERSION_STR "0.2.1"
+#define GNEWP_VERSION_STR "0.2.2"
 
 RCRE_NODISCARD static inline bool gnp_fd_valid(GNP_Fd fd) {
     return fd.raw >= 0;

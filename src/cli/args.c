@@ -37,6 +37,33 @@ static bool parse_byte_size(RCRE_Slice s, size_t* out_bytes) {
     return true;
 }
 
+static int parse_cores_policy(const char* val, GNP_CorePolicy* out) {
+    if (strcmp(val, "perf") == 0)      { *out = GNP_CORES_PERF; return 0; }
+    if (strcmp(val, "eff")  == 0)      { *out = GNP_CORES_EFF;  return 0; }
+    if (strcmp(val, "all")  == 0)      { *out = GNP_CORES_ALL;  return 0; }
+    fprintf(stderr, "gnewp: unknown --cores policy '%s'\n", val);
+    return -1;
+}
+
+/*
+ * Strict GNU-compatible --halt grammar: never|0, soon,fail=1|1, now,fail=1|2.
+ * Bare 'now', bare 'soon', or unknown values are rejected (GNU exits 255 too).
+ */
+static int parse_halt_policy(const char* val, GNP_HaltPolicy* out) {
+    if (strcmp(val, "never") == 0 || strcmp(val, "0") == 0) {
+        *out = GNP_HALT_NEVER;      return 0;
+    }
+    if (strcmp(val, "soon,fail=1") == 0 || strcmp(val, "1") == 0) {
+        *out = GNP_HALT_SOON_FAIL;  return 0;
+    }
+    if (strcmp(val, "now,fail=1") == 0 || strcmp(val, "2") == 0) {
+        *out = GNP_HALT_NOW_FAIL;   return 0;
+    }
+    fprintf(stderr,
+            "gnewp: invalid --halt value '%s' (supported: never, 0, soon,fail=1, 1, now,fail=1, 2)\n", val);
+    return -1;
+}
+
 static uint8_t* read_entire_fd(FILE* fp, RCRE_Arena* arena, size_t* out_len) {
     *out_len = 0;
     size_t cap = 8192;
@@ -138,6 +165,8 @@ void gnp_cli_print_help(const char* prog) {
     printf("  --cores <perf|eff|all>   macOS P/E QoS steering (no-op on Linux; auto -j honors cgroups/SLURM)\n");
     printf("  -k, --keep-order         Preserve strict input sequence order on stdout\n");
     printf("  -u, --ungroup            Emit each job's output as soon as it finishes\n");
+    printf("                           (overrides -k if both given; gnewp-specific, not GNU)\n");
+    printf("  --use-cpus               GNU 20261022 boolean; mapped to --cores=perf (no-op on Linux)\n");
     printf("  -0, --null               Use NUL ('\\0') input delimiter instead of newline\n");
     printf("  --colsep <sep>           Split input lines into positional {1}..{N} columns\n");
     printf("  --pipe                   Split stdin into record-aligned chunks for children\n");
@@ -171,6 +200,8 @@ int gnp_cli_parse(int argc,
     out_cfg->block_bytes = 1024ULL * 1024ULL; /* 1 MiB default */
     out_cfg->rec_end     = rcre_slice_from_cstr("\n");
     out_cfg->keep_order  = false;
+    bool saw_keep_order = false;   /* -k / --ungroup footgun: warn if both given */
+    bool saw_ungroup    = false;
     out_cfg->mem_guard   = true;
 
     /* Locate first ::: or :::: separator */
@@ -223,14 +254,23 @@ int gnp_cli_parse(int argc,
         } else if (strcmp(a, "--cores") == 0 || strncmp(a, "--cores=", 8) == 0) {
             const char* val = (a[7] == '=') ? (a + 8) : ((++i < sep_idx) ? argv[i] : nullptr);
             if (!val) { fprintf(stderr, "gnewp: --cores requires perf|eff|all\n"); return -1; }
-            if (strcmp(val, "perf") == 0) out_cfg->core_policy = GNP_CORES_PERF;
-            else if (strcmp(val, "eff") == 0) out_cfg->core_policy = GNP_CORES_EFF;
-            else if (strcmp(val, "all") == 0) out_cfg->core_policy = GNP_CORES_ALL;
-            else { fprintf(stderr, "gnewp: unknown --cores policy '%s'\n", val); return -1; }
+            if (parse_cores_policy(val, &out_cfg->core_policy) != 0) return -1;
         } else if (strcmp(a, "-k") == 0 || strcmp(a, "--keep-order") == 0) {
             out_cfg->keep_order = true;
+            saw_keep_order = true;
         } else if (strcmp(a, "-u") == 0 || strcmp(a, "--ungroup") == 0) {
             out_cfg->keep_order = false;
+            saw_ungroup = true;
+        } else if (strcmp(a, "--use-cpus") == 0) {
+            /* GNU 20261022: --use-cpus is a no-argument boolean ("use CPUs instead of
+             * cores"). Map to P-core preference (macOS); no-op elsewhere. An explicit
+             * non-option value is rejected, matching GNU ("does not take an argument"). */
+            if (i + 1 < sep_idx && argv[i + 1][0] != '-') {
+                fprintf(stderr, "gnewp: --use-cpus does not take an argument\n");
+                return -1;
+            }
+            out_cfg->core_policy = GNP_CORES_PERF;
+            fprintf(stderr, "gnewp: note: --use-cpus mapped to --cores=perf (no-op on Linux)\n");
         } else if (strcmp(a, "-0") == 0 || strcmp(a, "--null") == 0) {
             out_cfg->null_delim = true;
         } else if (strcmp(a, "--pipe") == 0 || strcmp(a, "--pipepart") == 0) {
@@ -244,7 +284,7 @@ int gnp_cli_parse(int argc,
             }
             out_cfg->block_bytes = b;
         } else if (strcmp(a, "--recend") == 0) {
-            if (++i >= sep_idx) return -1;
+            if (++i >= sep_idx) { fprintf(stderr, "gnewp: --recend requires an argument\n"); return -1; }
             out_cfg->rec_end    = rcre_slice_from_cstr(argv[i]);
             out_cfg->split_mode = GNP_SPLIT_DELIM;
         } else if (strcmp(a, "--fasta") == 0) {
@@ -252,7 +292,7 @@ int gnp_cli_parse(int argc,
         } else if (strcmp(a, "--fastq") == 0) {
             out_cfg->split_mode = GNP_SPLIT_FASTQ;
         } else if (strcmp(a, "--colsep") == 0) {
-            if (++i >= sep_idx) return -1;
+            if (++i >= sep_idx) { fprintf(stderr, "gnewp: --colsep requires an argument\n"); return -1; }
             if (strcmp(argv[i], "\\t") == 0) {
                 out_cfg->colsep = rcre_slice_from_cstr("\t");
             } else {
@@ -285,7 +325,7 @@ int gnp_cli_parse(int argc,
             out_cfg->use_gpus = true;
             out_cfg->vram_per_job_mb = (bytes + (1024ULL * 1024ULL - 1ULL)) / (1024ULL * 1024ULL);
         } else if (strcmp(a, "--retries") == 0) {
-            if (++i >= sep_idx) return -1;
+            if (++i >= sep_idx) { fprintf(stderr, "gnewp: --retries requires a count\n"); return -1; }
             uint64_t r = 0;
             if (!rcre_slice_parse_u64(rcre_slice_from_cstr(argv[i]), &r)) return -1;
             out_cfg->retries = (uint32_t)r;
@@ -295,27 +335,16 @@ int gnp_cli_parse(int argc,
                 fprintf(stderr, "gnewp: --halt requires an argument\n");
                 return -1;
             }
-            if (strcmp(val, "never") == 0 || strcmp(val, "0") == 0) {
-                out_cfg->halt_policy = GNP_HALT_NEVER;
-            } else if (strcmp(val, "soon,fail=1") == 0 || strcmp(val, "1") == 0) {
-                out_cfg->halt_policy = GNP_HALT_SOON_FAIL;
-            } else if (strcmp(val, "now,fail=1") == 0 || strcmp(val, "2") == 0) {
-                out_cfg->halt_policy = GNP_HALT_NOW_FAIL;
-            } else {
-                fprintf(stderr,
-                        "gnewp: invalid --halt value '%s' (supported: never, 0, soon,fail=1, 1, now,fail=1, 2)\n",
-                        val);
-                return -1;
-            }
+            if (parse_halt_policy(val, &out_cfg->halt_policy) != 0) return -1;
         } else if (strcmp(a, "--joblog") == 0) {
-            if (++i >= sep_idx) return -1;
+            if (++i >= sep_idx) { fprintf(stderr, "gnewp: --joblog requires a file path\n"); return -1; }
             out_cfg->joblog_path = argv[i];
         } else if (strcmp(a, "--resume") == 0) {
             out_cfg->resume = true;
         } else if (strcmp(a, "--resume-failed") == 0) {
             out_cfg->resume_failed = true;
         } else if (strcmp(a, "--profile") == 0) {
-            if (++i >= sep_idx) return -1;
+            if (++i >= sep_idx) { fprintf(stderr, "gnewp: --profile requires a file path\n"); return -1; }
             out_cfg->profile_path = argv[i];
         } else {
             fprintf(stderr, "gnewp: unrecognized option '%s'\n", a);
@@ -374,6 +403,12 @@ int gnp_cli_parse(int argc,
         out_cfg->cmd_tokens[0]    = rcre_slice_from_cstr("cat");
         out_cfg->num_cmd_tokens   = 1;
         out_cfg->raw_cmd_template = out_cfg->cmd_tokens[0];
+    }
+
+    if (saw_keep_order && saw_ungroup) {
+        fprintf(stderr, "gnewp: warning: both -k and -u given; last one wins (keep_order=%d). "
+                        "Note: -u/--ungroup is a gnewp short flag, not a GNU option.\n",
+                (int)out_cfg->keep_order);
     }
 
     /* Parse ::: and :::: input sources */

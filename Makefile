@@ -15,6 +15,8 @@ CORE_SRCS = src/rcre_impl.c \
             src/sys/fd.c \
             src/sys/spawn.c \
             src/sys/reactor.c \
+            src/sys/slots.c \
+            src/sys/dispatch.c \
             src/gpu/nvml.c \
             src/stream/template.c \
             src/stream/pipe_splitter.c \
@@ -24,9 +26,10 @@ CORE_SRCS = src/rcre_impl.c \
 CORE_OBJS = $(CORE_SRCS:.c=.o)
 MAIN_OBJ  = src/main.o
 BIN       = bin/gnewp
+HDRS      = include/gnewp.h include/rcre.h src/sys/engine_int.h tests/test_framework.h
 
 .DEFAULT_GOAL := help
-.PHONY: all sync-rcre test test-sanitizers fuzz bench clean help
+.PHONY: all sync-rcre test test-extra test-sanitizers fuzz bench clean help
 
 all: $(BIN)
 
@@ -39,22 +42,32 @@ $(BIN): $(CORE_OBJS) $(MAIN_OBJ)
 	$(CC) $(CFLAGS) $^ $(LDFLAGS) -o $@
 	@echo "✅ Built $@"
 
-%.o: %.c include/gnewp.h include/rcre.h
+%.o: %.c $(HDRS)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 bin/test_gnewp: tests/test_gnewp.c $(CORE_OBJS) $(BIN)
 	@mkdir -p bin
 	$(CC) $(CFLAGS) -Itests tests/test_gnewp.c $(CORE_OBJS) $(LDFLAGS) -o $@
 
-test: $(BIN) bin/test_gnewp
+bin/test_gnewp_extra: tests/test_gnewp_extra.c $(CORE_OBJS) $(BIN)
+	@mkdir -p bin
+	$(CC) $(CFLAGS) -Itests tests/test_gnewp_extra.c $(CORE_OBJS) $(LDFLAGS) -o $@
+
+test: $(BIN) bin/test_gnewp bin/test_gnewp_extra
 	@bin/test_gnewp
+	@bin/test_gnewp_extra
+
+test-extra: bin/test_gnewp_extra
+	@bin/test_gnewp_extra
 
 test-sanitizers:
 	@mkdir -p bin
-	@echo "🛡️ Building GNew Parallel & Test Suite with AddressSanitizer + UBSan..."
+	@echo "🛡️ Building GNew Parallel & Test Suites with AddressSanitizer + UBSan..."
 	$(CC) $(SANITIZER_FLAGS) $(CORE_SRCS) src/main.c $(LDFLAGS) -o bin/gnewp_asan
 	$(CC) $(SANITIZER_FLAGS) -Itests -DGNEWP_BIN_PATH=\"bin/gnewp_asan\" tests/test_gnewp.c $(CORE_SRCS) $(LDFLAGS) -o bin/test_gnewp_asan
 	@bin/test_gnewp_asan
+	$(CC) $(SANITIZER_FLAGS) -Itests -DGNEWP_BIN_PATH=\"bin/gnewp_asan\" tests/test_gnewp_extra.c $(CORE_SRCS) $(LDFLAGS) -o bin/test_gnewp_extra_asan
+	@bin/test_gnewp_extra_asan
 	@echo "🎉 Zero Memory Leaks & Zero Undefined Behavior Detected!"
 
 fuzz:
@@ -78,7 +91,8 @@ help:
 	@echo "  make all              Build optimized bin/gnewp binary"
 	@echo "  make sync-rcre        Sync amalgamated include/rcre.h from ../rcre"
 	@echo "  make test             Run unit & end-to-end integration tests"
-	@echo "  make test-sanitizers  Run full suite under Clang ASan + UBSan"
+	@echo "  make test-extra       Run the extended edge-case suite only"
+	@echo "  make test-sanitizers  Run full suites under Clang ASan + UBSan"
 	@echo "  make fuzz             Run 25k-iteration adversarial parser fuzzer"
 	@echo "  make bench            Benchmark bin/gnewp vs Perl GNU Parallel"
 	@echo "  make clean            Remove compiled objects and binaries"
