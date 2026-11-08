@@ -9,6 +9,10 @@
 > 📖 **5-Page Technical E-Book:** ***GNew Parallel for Efficient Resource Management for Scientific Computing***  
 > [**📥 Download PDF**](./docs/GNew_Parallel_Scientific_Resource_Management_EBook.pdf?raw=1) &bull; [**Read Online (`docs/EBOOK.md`)**](./docs/EBOOK.md) &bull; [**View PDF in Repo**](./docs/GNew_Parallel_Scientific_Resource_Management_EBook.pdf)
 
+**✅ Verified on three machines** — full 24-suite / 410-assertion battery + complete A/B benchmark vs GNU Parallel on:
+**Apple M5 Max** (macOS, 18-core) · **Raspberry Pi 5** (4× Cortex-A76, Debian 13) · **Raspberry Pi 4** (4× Cortex-A72, Debian 12).  
+→ [**Audited benchmark results**](./docs/benchmarks.md) &nbsp;·&nbsp; [**Architecture deep-dive: the bits & bytes**](./docs/architecture.md)
+
 ---
 
 ## Core Architectural Pillars
@@ -33,6 +37,8 @@
 
 ## Documentation & Benchmarks
 
+- [**📊 Audited Benchmarks (`docs/benchmarks.md`)**](./docs/benchmarks.md) — the single source of truth for all performance claims: M5 Max / RPi 5 / RPi 4 results (24–86× cold start, 6–20× orchestration, 3.5–5.1× `--pipe`, 31–64× `--worker`), device cost model, and exact reproduction commands.
+- [**🏗️ Architecture (`docs/architecture.md`)**](./docs/architecture.md) — the bits and bytes: source map, job data-path, the ten design decisions that beat the Perl core (each with its measured delta), correctness machinery, and an honest out-of-scope list.
 - [**📥 5-Page Technical E-Book (PDF Download)**](./docs/GNew_Parallel_Scientific_Resource_Management_EBook.pdf?raw=1) ([Markdown Edition](./docs/EBOOK.md)) — *GNew Parallel for Efficient Resource Management for Scientific Computing*: why ISO C23 & RCRE were selected, the reactor/SIMD/NVML backbone, and getting started recipes.
 - [**GNU Parallel vs. GNew Parallel (`comparison.md`)**](./comparison.md) — Side-by-side CLI syntax equivalence, architectural breakdown, and verbatim audited benchmarks separating **Apples-to-Apples Orchestration Speedups (~2.0×–23.6× faster, 11.5× lower RAM)** from **`--worker` Cold-Start Amortization (30.7×–60.1× faster)**.
 - [**Real-World Production Workflows (`real_world_usage.md`)**](./real_world_usage.md) — Production recipes across bioinformatics, wide TSV cohorts, multi-GPU AI/Cryo-EM, Apple Silicon workstations, and high-throughput log pipelines.

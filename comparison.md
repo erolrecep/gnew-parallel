@@ -1,5 +1,7 @@
 # GNU Parallel vs. GNew Parallel (`gnewp`)
 
+> 📊 **Performance claims now live in [`docs/benchmarks.md`](./docs/benchmarks.md)** — the audited three-machine results (M5 Max / RPi 5 / RPi 4). This page focuses on CLI compatibility and architecture.
+
 > **TL;DR:** **GNew Parallel (`gnewp` v0.2.2)** preserves the core command-line grammar of **GNU Parallel** (`:::`, `::::`, `{}`, `{.}`, `{/}`, `--pipe`, `-k`, `--colsep`, `--joblog`, `--resume-failed`), while replacing ~15,000 lines of interpreted Perl 5 with a zero-dependency **ISO C23 + RCRE** native engine. On strict **apples-to-apples** workloads (spawning the exact same child processes), `gnewp` is **2.0× to 23.6× faster** (`~1.7×–2.1×` on Python-bound A6 across runs) at an **11.5× smaller memory footprint**, streams `--pipe` workloads at **up to 3.24 GiB/s**, and unlocks **30.7×–60.1× cold-start amortization** via persistent `--worker` pools alongside **Apple Silicon P/E QoS**, **Linux cgroups v2 / Slurm**, and **NVIDIA NVML GPU VRAM** scheduling.
 
 ---
