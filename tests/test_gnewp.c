@@ -5,39 +5,13 @@
 
 #include "gnewp.h"
 #include "test_framework.h"
+#include "runutil.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
-
-#ifndef GNEWP_BIN_PATH
-#define GNEWP_BIN_PATH "bin/gnewp"
-#endif
-
-static char* run_cmd_capture(const char* cmd, int* out_status) {
-    FILE* fp = popen(cmd, "r");
-    if (!fp) return nullptr;
-    size_t cap = 4096, len = 0;
-    char* buf = (char*)malloc(cap);
-    if (!buf) { pclose(fp); return nullptr; }
-    while (true) {
-        if (len + 1 >= cap) {
-            cap *= 2;
-            char* nb = (char*)realloc(buf, cap);
-            if (!nb) { free(buf); pclose(fp); return nullptr; }
-            buf = nb;
-        }
-        size_t n = fread(buf + len, 1, cap - len - 1, fp);
-        len += n;
-        if (n == 0) break;
-    }
-    buf[len] = '\0';
-    int rc = pclose(fp);
-    if (out_status) *out_status = rc;
-    return buf;
-}
 
 static void test_poisoned_fd_wrapper(void) {
     GNP_Fd r = GNP_FD_INVALID, w = GNP_FD_INVALID;
