@@ -53,6 +53,11 @@ PY
 
 measure_peak_rss_kib() {
     local cmd="$1"
+    # Portability: /usr/bin/time is not installed by default on many distros
+    # (e.g. Debian/RasPiOS) — skip gracefully instead of aborting under set -e.
+    if ! command -v /usr/bin/time >/dev/null 2>&1; then
+        return 0
+    fi
     if [[ "$(uname -s)" == "Darwin" ]]; then
         # macOS /usr/bin/time -l reports maximum resident set size in bytes
         local bytes
@@ -81,11 +86,19 @@ echo "----------------------------------------------------------------------"
 echo "[A1] Cold 1-Job Startup Latency & Peak Orchestrator RSS (/usr/bin/true ::: 1)"
 gnewp_cold_ms=$(bench_median_ms 5 "$GNEWP /usr/bin/true ::: 1 >/dev/null")
 gnewp_rss_kib=$(measure_peak_rss_kib "$GNEWP /usr/bin/true ::: 1")
-echo "  -> gnewp:        ${gnewp_cold_ms} ms | Peak RSS: ${gnewp_rss_kib} KiB"
+if [[ -n "$gnewp_rss_kib" ]]; then
+    echo "  -> gnewp:        ${gnewp_cold_ms} ms | Peak RSS: ${gnewp_rss_kib} KiB"
+else
+    echo "  -> gnewp:        ${gnewp_cold_ms} ms | Peak RSS: n/a (no /usr/bin/time)"
+fi
 if [[ "$HAS_GNU" -eq 1 ]]; then
     gnu_cold_ms=$(bench_median_ms 5 "parallel --will-cite /usr/bin/true ::: 1 >/dev/null 2>&1")
     gnu_rss_kib=$(measure_peak_rss_kib "parallel --will-cite /usr/bin/true ::: 1 2>/dev/null")
-    echo "  -> GNU parallel: ${gnu_cold_ms} ms | Peak RSS: ${gnu_rss_kib} KiB ($(speedup_str "$gnu_cold_ms" "$gnewp_cold_ms") faster, $(speedup_str "$gnu_rss_kib" "$gnewp_rss_kib") leaner)"
+    leaner=""
+    if [[ -n "$gnu_rss_kib" && -n "$gnewp_rss_kib" ]]; then
+        leaner=" ($(speedup_str "$gnu_rss_kib" "$gnewp_rss_kib") leaner)"
+    fi
+    echo "  -> GNU parallel: ${gnu_cold_ms} ms | Peak RSS: ${gnu_rss_kib:-n/a} KiB ($(speedup_str "$gnu_cold_ms" "$gnewp_cold_ms") faster${leaner})"
 fi
 
 # A2. 1,000 Short Tasks (-j 12 /usr/bin/true)
