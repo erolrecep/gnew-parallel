@@ -327,7 +327,13 @@ static void test_halt_matrix(void) {
     unlink(mstart); unlink(mend);
     FILE* hp = fopen(duo, "wb");
     ASSERT_NOT_NULL(hp);
-    fprintf(hp, "#!/bin/sh\ncase \"$1\" in\n1) exit 9;;\n2) echo s > %s; sleep 2; echo e > %s;;\nesac\n", mstart, mend);
+    fprintf(hp,
+            "#!/bin/sh\n"
+            "case \"$1\" in\n"
+            "1) cnt=0; while [ ! -f %s ] && [ $cnt -lt 100 ]; do cnt=$((cnt+1)); sleep 0.01; done; exit 9;;\n"
+            "2) echo s > %s; sleep 0.5; echo e > %s;;\n"
+            "esac\n",
+            mstart, mstart, mend);
     fclose(hp);
     (void)chmod(duo, 0755);
 
