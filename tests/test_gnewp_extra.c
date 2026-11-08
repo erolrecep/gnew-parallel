@@ -60,14 +60,24 @@ static void test_template_expansion_matrix(void) {
     };
     GNP_JobContext ctx = { .seq = 7, .slot_id = 3, .gpu_id = 1, .args = args, .num_args = 3 };
 
-    /* Dotfile: {.} strips the (leading) dot -> empty, {/} keeps the name, {//} is '.' */
+    /* Dotfile: {.} and {/.} share GNU extension stripping; {/} keeps name; {//} is '.' */
     RCRE_Slice r;
     r = gnp_template_expand(rcre_slice_from_cstr("{1.}"), &ctx, false, arena);
     ASSERT_TRUE(rcre_slice_eq_cstr(r, ""));
     r = gnp_template_expand(rcre_slice_from_cstr("{1/}"), &ctx, false, arena);
     ASSERT_TRUE(rcre_slice_eq_cstr(r, ".bashrc"));
+    r = gnp_template_expand(rcre_slice_from_cstr("{1/.}"), &ctx, false, arena);
+    ASSERT_TRUE(rcre_slice_eq_cstr(r, ""));
     r = gnp_template_expand(rcre_slice_from_cstr("{1//}"), &ctx, false, arena);
     ASSERT_TRUE(rcre_slice_eq_cstr(r, "."));
+
+    RCRE_Slice nested_dot[2] = {
+        rcre_slice_from_cstr("dir/.bashrc"),
+        rcre_slice_from_cstr("dir.v1/noext")
+    };
+    GNP_JobContext nd_ctx = { .seq = 1, .slot_id = 1, .gpu_id = -1, .args = nested_dot, .num_args = 2 };
+    r = gnp_template_expand(rcre_slice_from_cstr("{1.}|{1/.}|{2.}|{2/.}"), &nd_ctx, false, arena);
+    ASSERT_TRUE(rcre_slice_eq_cstr(r, "dir/||dir.v1/noext|noext"));
 
     /* Multi-extension stem keeps everything but the last ext */
     r = gnp_template_expand(rcre_slice_from_cstr("{2.}"), &ctx, false, arena);
@@ -549,7 +559,7 @@ static void test_joblog_edges(void) {
     unlink(jl);
     snprintf(cmd, sizeof(cmd), "%s --joblog %s '%s {}' ::: g1 bad g2 >/dev/null 2>&1",
              GNEWP_BIN_PATH, jl, ex7);
-    run_cmd_capture(cmd, &status);
+    free(run_cmd_capture(cmd, &status));
 
     /* Plain --resume: ALL recorded seqs skip -> nothing re-runs, nothing appended */
     snprintf(cmd, sizeof(cmd), "wc -l < %s | tr -d ' '; %s --joblog %s --resume '%s {}' ::: g1 bad g2 2>/dev/null; wc -l < %s | tr -d ' '",
@@ -577,9 +587,9 @@ static void test_joblog_edges(void) {
     (void)chmod(kil, 0755);
     snprintf(cmd, sizeof(cmd), "%s --joblog %s '%s {}' ::: a >/dev/null 2>&1",
              GNEWP_BIN_PATH, jl, kil);
-    run_cmd_capture(cmd, &status);
-    /* Row must carry Exitval 137 (128+9) and Signal 9 */
-    out = run_cmd_capture("grep -c $'\\t137\\t9\\t' /tmp/gnewp_jl_edge.log", &status);
+    free(run_cmd_capture(cmd, &status));
+    /* Row must carry Exitval 137 (128+9) and Signal 9 (POSIX /bin/dash-safe awk check) */
+    out = run_cmd_capture("awk -F'\\t' '$7 == 137 && $8 == 9 {c++} END {print c+0}' /tmp/gnewp_jl_edge.log", &status);
     ASSERT_NOT_NULL(out);
     ASSERT_STR_EQ("1\n", out);
     free(out);
@@ -605,7 +615,7 @@ static void test_joblog_edges(void) {
     (void)write_tmp_file(tabitem, "a\tb\n");
     snprintf(cmd, sizeof(cmd), "%s --joblog %s -u 'echo [{1}]' :::: %s >/dev/null 2>&1",
              GNEWP_BIN_PATH, jl, tabitem);
-    run_cmd_capture(cmd, &status);
+    free(run_cmd_capture(cmd, &status));
     /* On resume the logged (tabbed) command must still parse & skip: no re-run */
     snprintf(cmd, sizeof(cmd), "%s --joblog %s --resume -u 'echo [{1}]' :::: %s 2>/dev/null",
              GNEWP_BIN_PATH, jl, tabitem);
@@ -761,6 +771,8 @@ static void test_cli_error_matrix(void) {
     assert_cli_rejected("--colsep ::: x", "--colsep requires");
     assert_cli_rejected("--retries ::: x", "--retries requires");
     assert_cli_rejected("--vram-per-job banana --gpus true ::: x", "invalid --vram-per-job");
+    assert_cli_rejected("--gpus=banana true ::: x", "invalid --gpus value");
+    assert_cli_rejected("--retries banana true ::: x", "invalid --retries count");
     assert_cli_rejected("--cores turbo true ::: x", "unknown --cores policy");
     assert_cli_rejected(":::: /nonexistent_gnewp_file_xyz", "cannot open input file");
 
@@ -772,7 +784,14 @@ static void test_cli_error_matrix(void) {
     ASSERT_STR_EQ("1\n", out);
     free(out);
 
-    /* D-3: GNU's --use-cpus boolean accepted (mapped); with a value -> rejected like GNU */
+    /* D-3: GNU's --use-cpus boolean accepted (mapped); --use-cpus=<val> rejected like GNU */
+    snprintf(cmd, sizeof(cmd), "%s --use-cpus echo ::: ok 2>/dev/null",
+             GNEWP_BIN_PATH);
+    out = run_cmd_capture(cmd, &status);
+    ASSERT_NOT_NULL(out);
+    ASSERT_INT_EQ(0, run_status_code(status));
+    ASSERT_STR_EQ("ok\n", out);
+    free(out);
     snprintf(cmd, sizeof(cmd), "%s --use-cpus --dry-run true ::: x 2>&1 | grep -c -e 'mapped to --cores=perf'",
              GNEWP_BIN_PATH);
     out = run_cmd_capture(cmd, &status);
@@ -785,7 +804,7 @@ static void test_cli_error_matrix(void) {
     ASSERT_NOT_NULL(out);
     ASSERT_STR_EQ("0\n", out);
     free(out);
-    assert_cli_rejected("--use-cpus 2 true ::: x", "does not take an argument");
+    assert_cli_rejected("--use-cpus=2 true ::: x", "does not take an argument");
 
     /* `--` separator: everything after is the command template */
     snprintf(cmd, sizeof(cmd), "%s --dry-run -- ./mycmd {} ::: x", GNEWP_BIN_PATH);
@@ -795,7 +814,7 @@ static void test_cli_error_matrix(void) {
     free(out);
 
     /* No input sources at all -> zero jobs, exit 0, empty output (GNU parity) */
-    snprintf(cmd, sizeof(cmd), "%s -u 'echo hi'; echo rc=$?", GNEWP_BIN_PATH);
+    snprintf(cmd, sizeof(cmd), "%s -u 'echo hi' </dev/null; echo rc=$?", GNEWP_BIN_PATH);
     out = run_cmd_capture(cmd, &status);
     ASSERT_NOT_NULL(out);
     ASSERT_STR_EQ("rc=0\n", out);
@@ -895,7 +914,11 @@ static void test_signal_shutdown(void) {
     unlink(marker);
     FILE* lp = fopen(longjob, "wb");
     ASSERT_NOT_NULL(lp);
-    fprintf(lp, "#!/bin/sh\necho start >> %s\nsleep 30\necho end >> %s\n", marker, marker);
+    fprintf(lp,
+            "#!/bin/sh\necho start >> %s\n"
+            "python3 -c 'import time; time.sleep(30)' gnewp_sigterm_grandchild\n"
+            "echo end >> %s\n",
+            marker, marker);
     fclose(lp);
     (void)chmod(longjob, 0755);
 
@@ -912,18 +935,28 @@ static void test_signal_shutdown(void) {
     usleep(1500 * 1000);            /* let both children start */
     (void)kill((pid_t)gp, SIGTERM);
 
-    /* Wait for gnewp to reap its children and exit */
-    for (int i = 0; i < 300; ++i) {
+    /* Wait for gnewp to kill the process groups, reap children, and exit promptly (< 5s) */
+    int polls = 0;
+    for (; polls < 300; ++polls) {
         if (kill((pid_t)gp, 0) != 0) break;
         usleep(100 * 1000);
     }
-    /* The job wrappers must be gone; no "end" may have been written (killed mid-sleep) */
+    ASSERT_TRUE(polls < 50);
+
+    /* Both job wrappers and their grandchildren must be gone; no "end" may be written */
     char probe[256];
-    snprintf(probe, sizeof(probe), "pgrep -fl '%s' | wc -l || true", longjob);
+    snprintf(probe, sizeof(probe), "pgrep -fl '[g]newp_long.sh' | wc -l | tr -d ' ' || true");
     out = run_cmd_capture(probe, &status);
     ASSERT_NOT_NULL(out);
-    ASSERT_STR_EQ("       0\n", out);
+    ASSERT_STR_EQ("0\n", out);
     free(out);
+
+    snprintf(probe, sizeof(probe), "pgrep -fl '[g]newp_sigterm_grandchild' | wc -l | tr -d ' ' || true");
+    out = run_cmd_capture(probe, &status);
+    ASSERT_NOT_NULL(out);
+    ASSERT_STR_EQ("0\n", out);
+    free(out);
+
     ASSERT_TRUE(file_contains(marker, "start"));
     ASSERT_FALSE(file_contains(marker, "end"));
 
@@ -1001,6 +1034,7 @@ static void test_gpu_mock_scheduling(void) {
 /* ========================================================================= */
 
 int main(void) {
+    rcre_hal_init();
     test_suite_begin("GNew Parallel — Extended Edge-Case Suite (v0.2.x)");
     TEST_RUN(test_template_expansion_matrix);
     TEST_RUN(test_shell_detection_matrix);

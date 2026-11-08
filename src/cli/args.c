@@ -33,6 +33,7 @@ static bool parse_byte_size(RCRE_Slice s, size_t* out_bytes) {
     }
     uint64_t base = 0;
     if (!rcre_slice_parse_u64(s, &base) || base == 0) return false;
+    if (base > ((uint64_t)SIZE_MAX) / mult) return false;
     *out_bytes = (size_t)(base * mult);
     return true;
 }
@@ -263,14 +264,12 @@ int gnp_cli_parse(int argc,
             saw_ungroup = true;
         } else if (strcmp(a, "--use-cpus") == 0) {
             /* GNU 20261022: --use-cpus is a no-argument boolean ("use CPUs instead of
-             * cores"). Map to P-core preference (macOS); no-op elsewhere. An explicit
-             * non-option value is rejected, matching GNU ("does not take an argument"). */
-            if (i + 1 < sep_idx && argv[i + 1][0] != '-') {
-                fprintf(stderr, "gnewp: --use-cpus does not take an argument\n");
-                return -1;
-            }
+             * cores"). Map to P-core preference (macOS); no-op elsewhere. */
             out_cfg->core_policy = GNP_CORES_PERF;
             fprintf(stderr, "gnewp: note: --use-cpus mapped to --cores=perf (no-op on Linux)\n");
+        } else if (strncmp(a, "--use-cpus=", 11) == 0) {
+            fprintf(stderr, "gnewp: --use-cpus does not take an argument\n");
+            return -1;
         } else if (strcmp(a, "-0") == 0 || strcmp(a, "--null") == 0) {
             out_cfg->null_delim = true;
         } else if (strcmp(a, "--pipe") == 0 || strcmp(a, "--pipepart") == 0) {
@@ -312,7 +311,10 @@ int gnp_cli_parse(int argc,
             out_cfg->use_gpus = true;
             if (a[6] == '=') {
                 uint64_t g = 0;
-                if (!rcre_slice_parse_u64(rcre_slice_from_cstr(a + 7), &g)) return -1;
+                if (!rcre_slice_parse_u64(rcre_slice_from_cstr(a + 7), &g)) {
+                    fprintf(stderr, "gnewp: invalid --gpus value '%s'\n", a + 7);
+                    return -1;
+                }
                 out_cfg->gpu_limit = (uint32_t)g;
             }
         } else if (strcmp(a, "--vram-per-job") == 0 || strncmp(a, "--vram-per-job=", 15) == 0) {
@@ -327,7 +329,10 @@ int gnp_cli_parse(int argc,
         } else if (strcmp(a, "--retries") == 0) {
             if (++i >= sep_idx) { fprintf(stderr, "gnewp: --retries requires a count\n"); return -1; }
             uint64_t r = 0;
-            if (!rcre_slice_parse_u64(rcre_slice_from_cstr(argv[i]), &r)) return -1;
+            if (!rcre_slice_parse_u64(rcre_slice_from_cstr(argv[i]), &r)) {
+                fprintf(stderr, "gnewp: invalid --retries count '%s'\n", argv[i]);
+                return -1;
+            }
             out_cfg->retries = (uint32_t)r;
         } else if (strcmp(a, "--halt") == 0 || strncmp(a, "--halt=", 7) == 0) {
             const char* val = (a[6] == '=') ? (a + 7) : ((++i < sep_idx) ? argv[i] : nullptr);

@@ -80,8 +80,10 @@ int gnp_spawn_process(const GNP_SpawnSpec* spec,
         return -1;
     }
 
-    /* Reset default signal dispositions & unblock all signals in child */
-    short flags = POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK;
+    /* Reset default signal dispositions, unblock signals, and isolate each job
+     * in its own process group (pgid = child pid) so SIGTERM / --halt now,fail=1
+     * terminates shell wrappers together with all grandchild processes. */
+    short flags = POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETPGROUP;
     sigset_t empty_mask;
     sigemptyset(&empty_mask);
     sigset_t def_sigs;
@@ -93,6 +95,7 @@ int gnp_spawn_process(const GNP_SpawnSpec* spec,
 
     (void)posix_spawnattr_setsigmask(&attr, &empty_mask);
     (void)posix_spawnattr_setsigdefault(&attr, &def_sigs);
+    (void)posix_spawnattr_setpgroup(&attr, 0);
     (void)posix_spawnattr_setflags(&attr, flags);
 
 #if defined(__APPLE__)

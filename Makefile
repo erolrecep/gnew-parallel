@@ -26,7 +26,7 @@ CORE_SRCS = src/rcre_impl.c \
 CORE_OBJS = $(CORE_SRCS:.c=.o)
 MAIN_OBJ  = src/main.o
 BIN       = bin/gnewp
-HDRS      = include/gnewp.h include/rcre.h src/sys/engine_int.h tests/test_framework.h
+HDRS      = include/gnewp.h include/rcre.h src/sys/engine_int.h tests/test_framework.h tests/runutil.h
 
 .DEFAULT_GOAL := help
 .PHONY: all sync-rcre test test-extra test-sanitizers fuzz bench clean help
@@ -45,11 +45,11 @@ $(BIN): $(CORE_OBJS) $(MAIN_OBJ)
 %.o: %.c $(HDRS)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-bin/test_gnewp: tests/test_gnewp.c $(CORE_OBJS) $(BIN)
+bin/test_gnewp: tests/test_gnewp.c tests/runutil.h tests/test_framework.h include/gnewp.h $(CORE_OBJS) $(BIN)
 	@mkdir -p bin
 	$(CC) $(CFLAGS) -Itests tests/test_gnewp.c $(CORE_OBJS) $(LDFLAGS) -o $@
 
-bin/test_gnewp_extra: tests/test_gnewp_extra.c $(CORE_OBJS) $(BIN)
+bin/test_gnewp_extra: tests/test_gnewp_extra.c tests/runutil.h tests/test_framework.h include/gnewp.h $(CORE_OBJS) $(BIN)
 	@mkdir -p bin
 	$(CC) $(CFLAGS) -Itests tests/test_gnewp_extra.c $(CORE_OBJS) $(LDFLAGS) -o $@
 
@@ -57,7 +57,7 @@ test: $(BIN) bin/test_gnewp bin/test_gnewp_extra
 	@bin/test_gnewp
 	@bin/test_gnewp_extra
 
-test-extra: bin/test_gnewp_extra
+test-extra: $(BIN) bin/test_gnewp_extra
 	@bin/test_gnewp_extra
 
 test-sanitizers:

@@ -21,7 +21,7 @@
  * Runs a shell command line, captures all stdout, returns a heap string
  * (caller frees). *out_status receives the process exit status (pclose).
  */
-static char* run_cmd_capture(const char* cmd, int* out_status) {
+static inline char* run_cmd_capture(const char* cmd, int* out_status) {
     FILE* fp = popen(cmd, "r");
     if (!fp) return nullptr;
     size_t cap = 4096, len = 0;
@@ -45,17 +45,17 @@ static char* run_cmd_capture(const char* cmd, int* out_status) {
 }
 
 /** Exit status -> termination signal (0 if exited normally) */
-static int run_status_signal(int status) {
+static inline int run_status_signal(int status) {
     return WIFSIGNALED(status) ? WTERMSIG(status) : 0;
 }
 
 /** Exit status -> exit code (0 if terminated by signal) */
-static int run_status_code(int status) {
+static inline int run_status_code(int status) {
     return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + run_status_signal(status);
 }
 
 /** Writes a text file; returns 0 on success. */
-static int write_tmp_file(const char* path, const char* content) {
+static inline int write_tmp_file(const char* path, const char* content) {
     FILE* fp = fopen(path, "wb");
     if (!fp) return -1;
     size_t n = strlen(content);

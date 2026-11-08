@@ -267,6 +267,14 @@ void gnp_int_commit_seq_skipped(EngineState* st, uint64_t seq) {
 /* Failure Policy & Slot Finalization                                        */
 /* ========================================================================= */
 
+static void kill_slot_tree(pid_t pid, int sig) {
+    if (pid <= 0) return;
+    /* Signal the child's dedicated process group first so grandchildren/pipelines
+     * die promptly and release capture pipe write fds, then fall back to PID. */
+    (void)kill(-pid, sig);
+    (void)kill(pid, sig);
+}
+
 void gnp_int_record_failure_policy(EngineState* st, int job_exit_code, RCRE_Slice cmd_display) {
     if (st->failed_jobs < 254) {
         st->failed_jobs++;
@@ -286,8 +294,8 @@ void gnp_int_record_failure_policy(EngineState* st, int job_exit_code, RCRE_Slic
             st->stop_dispatch = true;
             st->abort_now     = true;
             for (size_t i = 0; i < st->num_slots; ++i) {
-                if (st->slots[i].busy && st->slots[i].pid > 0) {
-                    (void)kill(st->slots[i].pid, SIGTERM);
+                if (st->slots[i].busy && !st->slots[i].proc_exited && st->slots[i].pid > 0) {
+                    kill_slot_tree(st->slots[i].pid, SIGTERM);
                 }
             }
         }
@@ -431,6 +439,7 @@ void gnp_int_reap_exited_children(EngineState* st) {
             JobSlot* slot = &st->slots[i];
             if (slot->busy && slot->pid == pid) {
                 slot->proc_exited = true;
+                slot->pid         = -1;
                 if (WIFEXITED(wstatus)) {
                     slot->exit_code = WEXITSTATUS(wstatus);
                 } else if (WIFSIGNALED(wstatus)) {
@@ -461,8 +470,8 @@ void gnp_int_drain_signal_pipe(EngineState* st) {
                 st->stop_dispatch = true;
                 st->abort_now     = true;
                 for (size_t k = 0; k < st->num_slots; ++k) {
-                    if (st->slots[k].busy && st->slots[k].pid > 0) {
-                        (void)kill(st->slots[k].pid, SIGTERM);
+                    if (st->slots[k].busy && !st->slots[k].proc_exited && st->slots[k].pid > 0) {
+                        kill_slot_tree(st->slots[k].pid, SIGTERM);
                     }
                 }
             }

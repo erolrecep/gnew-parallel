@@ -120,7 +120,7 @@ static RCRE_Slice tmpl_strip_trailing_slashes(RCRE_Slice s) {
 static RCRE_Slice tmpl_strip_extension(RCRE_Slice val) {
     size_t dot   = rcre_slice_rfind_byte(val, '.');
     size_t slash = rcre_slice_rfind_byte(val, '/');
-    if (dot != RCRE_NPOS && (slash == RCRE_NPOS || dot > slash + 1)) {
+    if (dot != RCRE_NPOS && (slash == RCRE_NPOS || dot > slash)) {
         return rcre_slice_sub(val, 0, dot);
     }
     return val;
@@ -159,11 +159,7 @@ static RCRE_Slice tmpl_apply_mod(RCRE_Slice val, TemplateMod mod) {
     }
 
     /* MOD_BASE_NO_EXT */
-    size_t dot = rcre_slice_rfind_byte(base, '.');
-    if (dot != RCRE_NPOS && dot > 0) {
-        return rcre_slice_sub(base, 0, dot);
-    }
-    return base;
+    return tmpl_strip_extension(base);
 }
 
 static bool is_shell_safe_bareword(RCRE_Slice val) {

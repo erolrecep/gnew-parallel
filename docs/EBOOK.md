@@ -2,7 +2,7 @@
 ## *A 5-Page Systems Engineering Guide to Topology-, SIMD-, and Accelerator-Aware Task Orchestration in ISO C23 & RCRE*
 
 > **Author**: Recep Erol, PhD  
-> **Version**: `gnewp` v0.2.1 (RCRE v1.1.0)  
+> **Version**: `gnewp` v0.2.2 (RCRE v1.1.0)  
 > **Download Printable Edition**: [**📥 Download 5-Page PDF E-Book**](./GNew_Parallel_Scientific_Resource_Management_EBook.pdf?raw=1) ([View in Repo](./GNew_Parallel_Scientific_Resource_Management_EBook.pdf))  
 > **Target Audience**: Computational Scientists, Bioinformatics & AI/ML Researchers, HPC Administrators, and Systems Engineers.
 
@@ -37,7 +37,7 @@ Yet hardware evolved radically while GNU Parallel's ~15,000-line **Perl 5** arch
 
 > [!IMPORTANT]
 > **The GNew Parallel (`gnewp`) Thesis**  
-> Preserve **core GNU Parallel CLI ergonomics** (`alias parallel='gnewp'`), replace the interpreted core with a zero-dependency **ISO C23 + RCRE v1.1** silicon-sympathetic engine, and deliver **2.1× to 22.4× faster apples-to-apples orchestration** (**3.23 GiB/s** `--pipe` streaming, **11.6× lower RAM**) plus **28×–58× cold-start amortization** via loss-proof `--worker` pools.
+> Preserve **core GNU Parallel CLI ergonomics** (`alias parallel='gnewp'`), replace the interpreted core with a zero-dependency **ISO C23 + RCRE v1.1** silicon-sympathetic engine, and deliver **2.0× to 23.6× faster apples-to-apples orchestration** (**3.24 GiB/s** `--pipe` streaming, **11.5× lower RAM**) plus **31×–60× cold-start amortization** via loss-proof `--worker` pools.
 
 ---
 
@@ -64,7 +64,7 @@ Choosing a systems language and foundational library for an OS-level scientific 
   1. **Rule #1 (`RCRE_Slice` Everywhere):** Immutable `{ const uint8_t* data, size_t len }` fat pointers eliminate NUL-truncation bugs and fixed column limits across CLI, TSV, and template parsers.
   2. **Rule #2 (Poison-on-Close `GNP_Fd`):** Wrapped file descriptors enforce `FD_CLOEXEC` and poison `.raw = -1` on close, making double-close FD-reuse races structurally impossible.
   3. **Rule #3 (Single-Threaded Reactor):** Zero shared-memory mutexes in the job state machine—all child I/O and signals serialize through one event loop.
-  4. **Rule #4 (Continuous CI Sanitizer & Fuzz Gate):** Verified across **12 suites (131 assertions)** under `AddressSanitizer` + `UndefinedBehaviorSanitizer` plus a **25,000-iteration adversarial parser fuzzer** on macOS and Linux CI.
+  4. **Rule #4 (Continuous CI Sanitizer & Fuzz Gate):** Verified across **24 suites (410 assertions)** under `AddressSanitizer` + `UndefinedBehaviorSanitizer` plus a **25,000-iteration adversarial parser fuzzer** on macOS and Linux CI.
 
 ---
 
@@ -109,16 +109,16 @@ When streaming large datasets via `--pipe`, `gnewp` maps seekable files directly
 
 ### 4.3 Audited Benchmark Verification (`make bench` on Apple M5 Max, 128 GiB RAM)
 
-| Category & Workload (100% Output Parity Verified) | GNU Parallel (`20261022`) | GNew Parallel (`0.2.1`) | Measured Gain |
+| Category & Workload (100% Output Parity Verified) | GNU Parallel (`20261022`) | GNew Parallel (`0.2.2`) | Measured Gain |
 | :--- | ---: | ---: | :---: |
-| **[Apples-to-Apples]** Cold Startup & Peak RSS (`1` job) | 132.4 ms / 23.6 MiB | **5.9 ms / 2.0 MiB** | **22.4× faster / 11.6× leaner** |
-| **[Apples-to-Apples]** 1,000 Short Tasks (`-j 12 /usr/bin/true`) | 2,509.7 ms | **138.3 ms** | **18.1× faster** |
-| **[Apples-to-Apples]** Cartesian `50 × 8` (`-j 12 -k '{1/.}:{2}'`) | 1,069.6 ms | **205.8 ms** | **5.2× faster** |
-| **[Apples-to-Apples]** 500-Row TSV (`--colsep '\t' -j 12 -k`, `/bin/sh`) | 1,327.8 ms | **149.3 ms** | **8.9× faster** |
-| **[Apples-to-Apples]** 256 MiB Log (`--pipe --block 16M -j 12 'grep -c'`) | 269.6 ms (0.93 GiB/s) | **77.8 ms (3.23 GiB/s)** | **3.5× faster** |
-| **[Apples-to-Apples]** 300 Per-Item Python Spawns (`-j 6`, 300 procs) | 939.7 ms | **455.7 ms** | **2.1× faster** |
-| **[Domain Extension]** 192 MiB Atomic FASTQ (`--pipe --fastq -j 12`) | 255.9 ms (`-L 4`*) | **71.5 ms (2.34 GiB/s)** | **3.6× faster** + record-safe |
-| **[Amortized Pool]** 300 Python Tasks via `--worker` (`6` persistent procs) | 939.7 ms (300 spawns) | **16.3 ms** (6 procs) | **28.0×** vs `gnewp` / **57.7×** vs GNU |
+| **[Apples-to-Apples]** Cold Startup & Peak RSS (`1` job) | 139.1 ms / 23.6 MiB | **5.9 ms / 2.0 MiB** | **23.6× faster / 11.5× leaner** |
+| **[Apples-to-Apples]** 1,000 Short Tasks (`-j 12 /usr/bin/true`) | 2,635.5 ms | **149.4 ms** | **17.6× faster** |
+| **[Apples-to-Apples]** Cartesian `50 × 8` (`-j 12 -k '{1/.}:{2}'`) | 1,141.8 ms | **240.7 ms** | **4.7× faster** |
+| **[Apples-to-Apples]** 500-Row TSV (`--colsep '\t' -j 12 -k`, `/bin/sh`) | 1,410.8 ms | **152.5 ms** | **9.3× faster** |
+| **[Apples-to-Apples]** 256 MiB Log (`--pipe --block 16M -j 12 'grep -c'`) | 287.8 ms (0.87 GiB/s) | **77.7 ms (3.24 GiB/s)** | **3.7× faster** |
+| **[Apples-to-Apples]** 300 Per-Item Python Spawns (`-j 6`, 300 procs) | 1,015.5 ms | **518.5 ms** | **2.0× faster** |
+| **[Domain Extension]** 192 MiB Atomic FASTQ (`--pipe --fastq -j 12`) | 271.2 ms (`-L 4`*) | **78.6 ms (2.12 GiB/s)** | **3.5× faster** + record-safe |
+| **[Amortized Pool]** 300 Python Tasks via `--worker` (`6` persistent procs) | 1,015.5 ms (300 spawns) | **16.9 ms** (6 procs) | **30.7×** vs `gnewp` / **60.1×** vs GNU |
 
 *\*GNU Parallel lacks `--fastq`; `--pipe -L 4` can split 4-line FASTQ reads across `--block` boundaries.*
 
@@ -136,7 +136,7 @@ git clone https://github.com/erolrecep/gnew-parallel.git && cd gnew-parallel
 make all
 
 # 2. Run verification, sanitizer, and fuzz gates (optional)
-make test             # 12 unit & end-to-end suites (131 assertions)
+make test             # 24 unit & extended edge-case suites (410 assertions)
 make test-sanitizers  # AddressSanitizer + UBSan leak/UB verification
 make fuzz             # 25,000-iteration adversarial parser/splitter fuzzer
 

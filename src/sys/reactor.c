@@ -147,7 +147,18 @@ int gnp_engine_run(const GNP_Config* cfg,
     if (!cfg->pipe_mode && cfg->num_sources > 0) {
         size_t prod = 1;
         for (size_t s = 0; s < cfg->num_sources; ++s) {
-            prod *= cfg->sources[s].count;
+            size_t cnt = cfg->sources[s].count;
+            if (cnt == 0) {
+                prod = 0;
+                break;
+            }
+            if (prod > SIZE_MAX / cnt) {
+                fprintf(stderr, "gnewp: cartesian job count overflows size_t\n");
+                rcre_arena_destroy(st->scratch_arena);
+                gnp_gpu_shutdown(st->gpu_mgr);
+                return -1;
+            }
+            prod *= cnt;
         }
         st->total_arg_jobs = prod;
         if (prod == 0) {
