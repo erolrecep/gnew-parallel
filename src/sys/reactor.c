@@ -110,6 +110,13 @@ void gnp_int_reactor_watch_proc(EngineState* st, pid_t pid, uint32_t slot_idx) {
 int gnp_engine_run(const GNP_Config* cfg,
                    RCRE_Arena* perm_arena,
                    RCRE_ProfContext* prof) {
+    return gnp_engine_run_audit(cfg, perm_arena, prof, nullptr);
+}
+
+int gnp_engine_run_audit(const GNP_Config* cfg,
+                         RCRE_Arena* perm_arena,
+                         RCRE_ProfContext* prof,
+                         GNP_ResourceAudit* out_audit) {
     if (!cfg || !perm_arena) return -1;
 
     EngineState* st = (EngineState*)rcre_arena_alloc(perm_arena, sizeof(EngineState), 64);
@@ -257,6 +264,7 @@ int gnp_engine_run(const GNP_Config* cfg,
             return -1;
         }
     }
+    st->engine_start_ns = rcre_prof_now_ns();
     gnp_int_dispatch_available_slots(st);
 
     /* Main single-threaded reactor loop */
@@ -342,6 +350,29 @@ int gnp_engine_run(const GNP_Config* cfg,
     gnp_int_flush_ordered_ready(st);
     if (cfg->eta_bar && st->total_arg_jobs > 0) {
         fprintf(stderr, "\n");
+    }
+
+    /* Compute and emit resource efficiency audit if requested */
+    uint64_t engine_end_ns = rcre_prof_now_ns();
+    st->audit.wall_time_ns = (engine_end_ns > st->engine_start_ns) ? (engine_end_ns - st->engine_start_ns) : 0;
+    st->audit.slots        = st->num_slots;
+    st->audit.jobs_completed = st->completed_jobs;
+    st->audit.jobs_failed    = (uint64_t)st->failed_jobs;
+    st->audit.jobs_retried   = (uint64_t)st->retried_jobs;
+
+    RCRE_CpuTopology topo = rcre_cpu_get_topology();
+    st->audit.host_logical_cores = topo.logical_cores;
+    st->audit.host_perf_cores    = topo.perf_cores;
+    st->audit.host_eff_cores     = topo.eff_cores;
+    st->audit.host_ram_bytes     = gnp_host_physical_ram_bytes();
+
+    gnp_audit_compute(&st->audit);
+
+    if (out_audit) {
+        *out_audit = st->audit;
+    }
+    if (cfg->audit) {
+        gnp_audit_print_report(&st->audit, cfg->audit_format, stderr);
     }
 
     /* Restore signal handlers & tear down cleanly */

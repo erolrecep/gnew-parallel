@@ -11,6 +11,7 @@
 
 #include "gnewp.h"
 #include <stdint.h>
+#include <sys/resource.h>
 
 /* ========================================================================= */
 /* Output Buffer Slab + Spill File                                           */
@@ -98,6 +99,7 @@ typedef struct {
     bool        err_eof;
     int         exit_code;
     int         term_sig;
+    struct rusage rusage;
 } JobSlot;
 
 typedef struct {
@@ -141,6 +143,11 @@ typedef struct {
     int               term_signal_received;
     int               failed_jobs;
     uint64_t          completed_jobs;
+    uint32_t          retried_jobs;
+
+    /* Resource Telemetry & Efficiency Audit */
+    GNP_ResourceAudit audit;
+    uint64_t          engine_start_ns;
 
     uint8_t           io_scratch[65536];
 } EngineState;

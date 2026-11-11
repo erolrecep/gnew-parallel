@@ -55,11 +55,24 @@
 | **Execution & Order** | `-j` / `--jobs`, `-k` / `--keep-order`, `-u` / `--ungroup` (`gnewp` unordered stream), `--shell`, `--dry-run` | `--tag` / `--tagstring`, `-X` / `-m` / `--xargs`, `-N`, `--delay`, `--timeout` |
 | **Streaming & Pools** | `--pipe`, `--pipepart`, `--block`, `--recend`, `--fasta`, `--fastq`, `--worker` | `--cat`, `--fifo`, `--tmux`, `--semaphore` (`sem`) |
 | **Fault Tolerance** | `--joblog`, `--resume`, `--resume-failed`, `--retries`, `--halt never\|<soon\|now>,fail=1` | `-S` / `--sshlogin` remote SSH multiplexing (use Slurm `srun` + `gnewp`), `--env` |
-| **Hardware & Trace** | `--cores=perf\|eff\|all`, `--use-cpus`, `--gpus[=N]`, `--vram-per-job`, `--no-mem-guard`, `--profile`, `--bar`/`--eta` | `--memfree` static threshold (replaced by OS pressure guard) |
+| **Hardware & Trace** | `--cores=perf\|eff\|all`, `--use-cpus`, `--gpus[=N]`, `--vram-per-job`, `--no-mem-guard`, `--profile`, `--audit[=table\|json\|csv]`, `--bar`/`--eta` | `--memfree` static threshold (replaced by OS pressure guard) |
 
 **Operational Contracts:**
 - **`--worker` EOF, GPU & Batch Contract:** Children launched under `--worker` receive newline-delimited items (tab-joined when multiple sources/columns are active) on `stdin` and **must read until `EOF`**; early exits with unread items fail loudly. `--worker` honors `--gpus` / `--vram-per-job` reservations, logs `--joblog` / `--resume` per worker batch (keep `-j` identical when resuming), and skips `--retries` (emitting a `stderr` warning).
 - **`::::` vs. `--pipe` Memory Residency:** `:::: file` loads the argument list into `RCRE_Arena` upfront to compute Cartesian products and progress totals. For multi-gigabyte streaming datasets, use `--pipe` (`mmap` / bounded sliding window).
+
+### Resource Utilization & Saturation Audit (`--audit`)
+
+`gnewp` features an integrated kernel-level telemetry auditor that analyzes whether parallel commands are utilizing host resources at their utmost:
+```bash
+# Terminal audit table (ANSI gauges, core saturation, memory headroom, diagnostic advice)
+gnewp --audit -j 8 'gzip -9 -c {} > {.}.gz' ::: *.fastq
+
+# Machine-readable JSON telemetry for CI/CD gates and SLURM jobs
+gnewp --audit=json -j 16 ./simulation_step_{} ::: {1..100} > audit.json
+```
+- **Zero-Overhead POSIX `wait4(2)` Telemetry:** Extracts child process execution microseconds, peak resident set size (RSS), page faults, context switches, and block I/O at process termination without background polling threads.
+- **Automated Heuristic Tuning Engine:** Computes CPU Saturation Efficiency ($E_{\text{cpu}} = \frac{T_{\text{user}} + T_{\text{sys}}}{N_{\text{slots}} \times T_{\text{wall}}}$), detects multi-threaded child oversubscription (involuntary context switches), flags storage I/O bottlenecks, and identifies memory thrashing.
 
 ---
 

@@ -21,6 +21,7 @@ CORE_SRCS = src/rcre_impl.c \
             src/stream/template.c \
             src/stream/pipe_splitter.c \
             src/log/joblog.c \
+            src/log/audit.c \
             src/cli/args.c
 
 CORE_OBJS = $(CORE_SRCS:.c=.o)

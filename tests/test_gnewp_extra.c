@@ -1038,6 +1038,98 @@ static void test_gpu_mock_scheduling(void) {
 }
 
 /* ========================================================================= */
+/* 13. Resource Utilization & Efficiency Audit Matrix                        */
+/* ========================================================================= */
+
+static void test_audit_engine_matrix(void) {
+    char cmd[512];
+    int status = -1;
+
+    /* 1. CLI --audit default table output */
+    snprintf(cmd, sizeof(cmd), "%s --audit -j 2 echo task-{} ::: 1 2 2>&1", GNEWP_BIN_PATH);
+    char* out = run_cmd_capture(cmd, &status);
+    ASSERT_NOT_NULL(out);
+    ASSERT_INT_EQ(0, status);
+    ASSERT_TRUE(strstr(out, "Resource Efficiency Audit") != NULL);
+    ASSERT_TRUE(strstr(out, "Execution Summary:") != NULL);
+    ASSERT_TRUE(strstr(out, "CPU Efficiency:") != NULL);
+    ASSERT_TRUE(strstr(out, "Memory Peak (RSS):") != NULL);
+    ASSERT_TRUE(strstr(out, "Classification:") != NULL);
+    ASSERT_TRUE(strstr(out, "Diagnostic Recommendation:") != NULL);
+    free(out);
+
+    /* 2. CLI --audit=json format */
+    snprintf(cmd, sizeof(cmd), "%s --audit=json -j 2 echo task-{} ::: 1 2 2>&1", GNEWP_BIN_PATH);
+    out = run_cmd_capture(cmd, &status);
+    ASSERT_NOT_NULL(out);
+    ASSERT_INT_EQ(0, status);
+    ASSERT_TRUE(strstr(out, "\"gnewp_version\": \"0.2.2\"") != NULL);
+    ASSERT_TRUE(strstr(out, "\"cpu_efficiency_pct\":") != NULL);
+    ASSERT_TRUE(strstr(out, "\"peak_rss_bytes\":") != NULL);
+    ASSERT_TRUE(strstr(out, "\"classification\":") != NULL);
+    ASSERT_TRUE(strstr(out, "\"recommendation\":") != NULL);
+    free(out);
+
+    /* 3. CLI --audit=csv format */
+    snprintf(cmd, sizeof(cmd), "%s --audit=csv -j 2 echo task-{} ::: 1 2 2>&1", GNEWP_BIN_PATH);
+    out = run_cmd_capture(cmd, &status);
+    ASSERT_NOT_NULL(out);
+    ASSERT_INT_EQ(0, status);
+    ASSERT_TRUE(strstr(out, "jobs_completed,jobs_failed,wall_time_sec") != NULL);
+    ASSERT_TRUE(strstr(out, "COMPUTE-BOUND") != NULL || strstr(out, "UNDERSUBSCRIBED") != NULL);
+    free(out);
+
+    /* 4. Invalid --audit format rejection */
+    snprintf(cmd, sizeof(cmd), "%s --audit=bogus echo {} ::: 1 2>&1", GNEWP_BIN_PATH);
+    out = run_cmd_capture(cmd, &status);
+    ASSERT_NOT_NULL(out);
+    ASSERT_TRUE(status != 0);
+    ASSERT_TRUE(strstr(out, "invalid --audit format 'bogus'") != NULL);
+    free(out);
+
+    /* 5. Pure C API unit tests for gnp_audit_compute decision heuristics */
+    GNP_ResourceAudit a;
+    memset(&a, 0, sizeof(a));
+    a.slots = 4;
+    a.wall_time_ns = 1000000000ULL; /* 1.0 sec */
+    a.host_logical_cores = 16;
+    a.jobs_completed = 4;
+
+    /* A: Optimal compute-bound (3.8s total CPU over 4 slots * 1.0s = 95%) */
+    a.total_user_ns = 3500000000ULL;
+    a.total_sys_ns  =  300000000ULL;
+    gnp_audit_compute(&a);
+    ASSERT_INT_EQ(GNP_CLASS_COMPUTE_BOUND, a.classification);
+    ASSERT_TRUE(a.cpu_efficiency_pct >= 94.0 && a.cpu_efficiency_pct <= 96.0);
+    ASSERT_STR_EQ("COMPUTE-BOUND (Optimal CPU Saturation)", a.classification_str);
+
+    /* B: Oversubscribed child processes (6.0s total CPU over 4 slots = 150%) */
+    a.total_user_ns   = 5500000000ULL;
+    a.total_sys_ns    =  500000000ULL;
+    a.total_invol_csw = 5000;
+    gnp_audit_compute(&a);
+    ASSERT_INT_EQ(GNP_CLASS_OVERSUBSCRIBED, a.classification);
+    ASSERT_STR_EQ("OVERSUBSCRIBED (CPU Core Contention)", a.classification_str);
+
+    /* C: Memory constrained (major page fault swap thrashing) */
+    a.total_user_ns = 1000000000ULL;
+    a.total_sys_ns  =  100000000ULL;
+    a.total_majflt  = 10000;
+    gnp_audit_compute(&a);
+    ASSERT_INT_EQ(GNP_CLASS_MEMORY_CONSTRAINED, a.classification);
+    ASSERT_STR_EQ("MEMORY CONSTRAINED (Paging to disk)", a.classification_str);
+
+    /* D: Undersubscribed (low CPU efficiency, unused cores) */
+    a.total_majflt    = 0;
+    a.total_user_ns   =  500000000ULL;
+    a.total_sys_ns    =   50000000ULL;
+    a.total_invol_csw = 10;
+    gnp_audit_compute(&a);
+    ASSERT_INT_EQ(GNP_CLASS_UNDERSUBSCRIBED, a.classification);
+    ASSERT_STR_EQ("UNDERSUBSCRIBED (Unused CPU Capacity)", a.classification_str);
+}
+
+/* ========================================================================= */
 
 int main(void) {
     rcre_hal_init();
@@ -1054,5 +1146,6 @@ int main(void) {
     TEST_RUN(test_ordered_parking_e2e);
     TEST_RUN(test_signal_shutdown);
     TEST_RUN(test_gpu_mock_scheduling);
+    TEST_RUN(test_audit_engine_matrix);
     return test_suite_report();
 }

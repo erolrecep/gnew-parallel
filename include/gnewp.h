@@ -72,6 +72,60 @@ typedef enum {
     GNP_SPLIT_FASTQ = 3  /* Atomic 4-line FASTQ records  */
 } GNP_SplitMode;
 
+typedef enum {
+    GNP_AUDIT_TABLE = 0,
+    GNP_AUDIT_JSON  = 1,
+    GNP_AUDIT_CSV   = 2
+} GNP_AuditFormat;
+
+typedef enum {
+    GNP_CLASS_UNKNOWN = 0,
+    GNP_CLASS_COMPUTE_BOUND,
+    GNP_CLASS_IO_BOUND,
+    GNP_CLASS_OVERSUBSCRIBED,
+    GNP_CLASS_UNDERSUBSCRIBED,
+    GNP_CLASS_MEMORY_CONSTRAINED
+} GNP_WorkloadClass;
+
+typedef struct GNP_ResourceAudit {
+    /* Aggregated child process metrics */
+    uint64_t total_user_ns;
+    uint64_t total_sys_ns;
+    uint64_t peak_job_rss_bytes;
+    uint64_t sum_job_rss_bytes;
+    uint64_t total_in_blocks;
+    uint64_t total_out_blocks;
+    uint64_t total_vol_csw;
+    uint64_t total_invol_csw;
+    uint64_t total_majflt;
+    uint64_t total_minflt;
+
+    /* Execution context */
+    uint64_t wall_time_ns;
+    size_t   slots;
+    uint32_t host_logical_cores;
+    uint32_t host_perf_cores;
+    uint32_t host_eff_cores;
+    uint64_t host_ram_bytes;
+    uint64_t jobs_completed;
+    uint64_t jobs_failed;
+    uint64_t jobs_retried;
+
+    /* Computed ratios & analysis */
+    double   cpu_efficiency_pct;  /* (user + sys) / (slots * wall) * 100 */
+    double   cpu_user_pct;        /* user / (slots * wall) * 100 */
+    double   cpu_sys_pct;         /* sys  / (slots * wall) * 100 */
+    double   active_cores_eq;     /* (user + sys) / wall */
+    double   contention_idx_pct;  /* invol / (vol + invol) * 100 */
+    uint64_t est_peak_ram_bytes;
+
+    /* Diagnostics & Recommendations */
+    GNP_WorkloadClass classification;
+    const char*       classification_str;
+    const char*       diagnosis_str;
+    const char*       recommendation_str;
+} GNP_ResourceAudit;
+
 typedef struct GNP_InputSource {
     RCRE_Slice* items;
     size_t      count;
@@ -101,6 +155,8 @@ typedef struct GNP_Config {
     bool            resume_failed;     /* --resume-failed                      */
     const char*     joblog_path;       /* --joblog <path>                      */
     const char*     profile_path;      /* --profile <trace.json>               */
+    bool            audit;             /* --audit                              */
+    GNP_AuditFormat audit_format;      /* GNP_AUDIT_TABLE | JSON | CSV         */
 
     /* Command template tokens (pre-split before :::) */
     RCRE_Slice*     cmd_tokens;
@@ -245,8 +301,17 @@ void gnp_cli_print_help(const char* prog);
 /* Single-Threaded Event Reactor & Orchestrator                              */
 /* ========================================================================= */
 
+uint64_t gnp_host_physical_ram_bytes(void);
+void     gnp_audit_compute(GNP_ResourceAudit* audit);
+void     gnp_audit_print_report(const GNP_ResourceAudit* audit, GNP_AuditFormat fmt, void* file_ptr);
+
 RCRE_NODISCARD int gnp_engine_run(const GNP_Config* cfg,
                                   RCRE_Arena* perm_arena,
                                   RCRE_ProfContext* prof);
+
+RCRE_NODISCARD int gnp_engine_run_audit(const GNP_Config* cfg,
+                                        RCRE_Arena* perm_arena,
+                                        RCRE_ProfContext* prof,
+                                        GNP_ResourceAudit* out_audit);
 
 #endif /* GNEWP_H */

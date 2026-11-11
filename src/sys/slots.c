@@ -302,6 +302,32 @@ void gnp_int_record_failure_policy(EngineState* st, int job_exit_code, RCRE_Slic
     }
 }
 
+static inline void gnp_int_accumulate_rusage(EngineState* st, const struct rusage* ru) {
+    if (!st || !ru) return;
+    uint64_t u_ns = (uint64_t)ru->ru_utime.tv_sec * 1000000000ULL +
+                    (uint64_t)ru->ru_utime.tv_usec * 1000ULL;
+    uint64_t s_ns = (uint64_t)ru->ru_stime.tv_sec * 1000000000ULL +
+                    (uint64_t)ru->ru_stime.tv_usec * 1000ULL;
+    uint64_t rss_b = (ru->ru_maxrss > 0) ?
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__)
+        (uint64_t)ru->ru_maxrss : 0;
+#else
+        (uint64_t)ru->ru_maxrss * 1024ULL : 0;
+#endif
+    st->audit.total_user_ns += u_ns;
+    st->audit.total_sys_ns  += s_ns;
+    if (rss_b > st->audit.peak_job_rss_bytes) {
+        st->audit.peak_job_rss_bytes = rss_b;
+    }
+    st->audit.sum_job_rss_bytes += rss_b;
+    st->audit.total_in_blocks   += (uint64_t)ru->ru_inblock;
+    st->audit.total_out_blocks  += (uint64_t)ru->ru_oublock;
+    st->audit.total_vol_csw     += (uint64_t)ru->ru_nvcsw;
+    st->audit.total_invol_csw   += (uint64_t)ru->ru_nivcsw;
+    st->audit.total_majflt      += (uint64_t)ru->ru_majflt;
+    st->audit.total_minflt      += (uint64_t)ru->ru_minflt;
+}
+
 void gnp_int_try_finalize_slot(EngineState* st, uint32_t slot_idx) {
     JobSlot* slot = &st->slots[slot_idx];
     if (!slot->busy || !slot->proc_exited || !slot->out_eof || !slot->err_eof) {
@@ -360,6 +386,9 @@ void gnp_int_try_finalize_slot(EngineState* st, uint32_t slot_idx) {
         }
 
         if (nargs == 0 || saved != nullptr) {
+            st->retried_jobs++;
+            gnp_int_accumulate_rusage(st, &slot->rusage);
+            memset(&slot->rusage, 0, sizeof(slot->rusage));
             gnp_int_cap_reset(&slot->out_cap);
             gnp_int_cap_reset(&slot->err_cap);
             slot->busy    = false;
@@ -406,6 +435,8 @@ void gnp_int_try_finalize_slot(EngineState* st, uint32_t slot_idx) {
                             rcre_slice_from_parts(slot->cmd_summary, slot->cmd_summary_len));
 
     gnp_int_commit_slot_output(st, slot);
+    gnp_int_accumulate_rusage(st, &slot->rusage);
+    memset(&slot->rusage, 0, sizeof(slot->rusage));
 
     if (slot->busy) {
         slot->busy = false;
@@ -432,7 +463,9 @@ void gnp_int_try_finalize_slot(EngineState* st, uint32_t slot_idx) {
 void gnp_int_reap_exited_children(EngineState* st) {
     while (true) {
         int wstatus = 0;
-        pid_t pid = waitpid(-1, &wstatus, WNOHANG);
+        struct rusage ru;
+        memset(&ru, 0, sizeof(ru));
+        pid_t pid = wait4(-1, &wstatus, WNOHANG, &ru);
         if (pid <= 0) break;
 
         for (uint32_t i = 0; i < (uint32_t)st->num_slots; ++i) {
@@ -440,6 +473,7 @@ void gnp_int_reap_exited_children(EngineState* st) {
             if (slot->busy && slot->pid == pid) {
                 slot->proc_exited = true;
                 slot->pid         = -1;
+                slot->rusage      = ru;
                 if (WIFEXITED(wstatus)) {
                     slot->exit_code = WEXITSTATUS(wstatus);
                 } else if (WIFSIGNALED(wstatus)) {

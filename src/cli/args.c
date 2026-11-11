@@ -182,6 +182,7 @@ void gnp_cli_print_help(const char* prog) {
     printf("  --joblog <file>          Write GNU Parallel-compatible TSV execution log\n");
     printf("  --resume / --resume-failed Skip completed (or succeeded) Seq IDs in --joblog\n");
     printf("  --profile <trace.json>   Export Chrome Tracing / Perfetto hardware timeline\n");
+    printf("  --audit[=<format>]       Resource efficiency audit: table (default) | json | csv\n");
     printf("  --no-mem-guard           Disable Unified Memory / Linux PSI pressure throttling\n");
     printf("  --shell                  Force /bin/sh -c even when command has no metacharacters\n");
     printf("  --dry-run                Print expanded commands without spawning processes\n");
@@ -351,6 +352,22 @@ int gnp_cli_parse(int argc,
         } else if (strcmp(a, "--profile") == 0) {
             if (++i >= sep_idx) { fprintf(stderr, "gnewp: --profile requires a file path\n"); return -1; }
             out_cfg->profile_path = argv[i];
+        } else if (strcmp(a, "--audit") == 0) {
+            out_cfg->audit = true;
+            out_cfg->audit_format = GNP_AUDIT_TABLE;
+        } else if (strncmp(a, "--audit=", 8) == 0) {
+            out_cfg->audit = true;
+            const char* fmt = a + 8;
+            if (strcmp(fmt, "json") == 0) {
+                out_cfg->audit_format = GNP_AUDIT_JSON;
+            } else if (strcmp(fmt, "table") == 0) {
+                out_cfg->audit_format = GNP_AUDIT_TABLE;
+            } else if (strcmp(fmt, "csv") == 0) {
+                out_cfg->audit_format = GNP_AUDIT_CSV;
+            } else {
+                fprintf(stderr, "gnewp: invalid --audit format '%s' (supported: table, json, csv)\n", fmt);
+                return -1;
+            }
         } else {
             fprintf(stderr, "gnewp: unrecognized option '%s'\n", a);
             return -1;
