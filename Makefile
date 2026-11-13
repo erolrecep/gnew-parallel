@@ -30,7 +30,11 @@ BIN       = bin/gnewp
 HDRS      = include/gnewp.h include/rcre.h src/sys/engine_int.h tests/test_framework.h tests/runutil.h
 
 .DEFAULT_GOAL := help
-.PHONY: all sync-rcre test test-extra test-sanitizers fuzz bench clean help
+.PHONY: help prep all sync-rcre test test-extra test-sanitizers fuzz bench clean
+
+prep:
+	@chmod +x scripts/prep.sh 2>/dev/null || true
+	@bash scripts/prep.sh
 
 all: $(BIN)
 
@@ -89,6 +93,7 @@ help:
 	@echo "=================================================================="
 	@echo "  GNew Parallel (gnewp) — C23 + RCRE Task & Stream Engine         "
 	@echo "=================================================================="
+	@echo "  make prep             Detect OS/Arch/Bitness and prepare build environment"
 	@echo "  make all              Build optimized bin/gnewp binary"
 	@echo "  make sync-rcre        Sync amalgamated include/rcre.h from ../rcre"
 	@echo "  make test             Run unit & end-to-end integration tests"
