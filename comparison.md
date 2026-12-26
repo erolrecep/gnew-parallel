@@ -43,7 +43,7 @@ For single-node command orchestration, stream splitting, and HPC batch scripts w
 
 ## 2. Why `gnewp` Is Faster: Architectural Breakdown
 
-| Subsystem | GNU Parallel (`20261022`, Perl 5) | GNew Parallel (`0.2.2`, ISO C23 + RCRE 1.1) | Real-World Impact |
+| Subsystem | GNU Parallel (`20261022`, Perl 5) | GNew Parallel (`0.2.2`, ISO C23 + RCRE 2.7) | Real-World Impact |
 | :--- | :--- | :--- | :--- |
 | **Runtime & Memory** | Interpreted Perl 5 VM, regex engine, dynamic hash/string allocations (**23.6 MiB RSS**) | Ahead-of-time `-O3` native binary + `RCRE_Arena` O(1) bump-pointer scratchpads (**2.0 MiB RSS**) | **23.6× faster cold start**, **11.5× less RAM**, zero GC/malloc jitter |
 | **Process Spawning** | Wraps *every* command in `/bin/sh -c` with Perl quoting/eval overhead | Automatic **Shell-Bypass** via `posix_spawnp()` whenever no shell metacharacters/builtins are present | **17.6× higher task/sec throughput** on short CLI jobs |

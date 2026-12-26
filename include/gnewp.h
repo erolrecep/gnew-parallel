@@ -2,7 +2,7 @@
  * @file gnewp.h
  * @brief GNew Parallel — Topology-, SIMD-I/O-, and Accelerator-Aware Process Engine
  *
- * Built on ISO C23 and RCRE v1.1 under four non-negotiable invariants:
+ * Built on ISO C23 and RCRE v2.7 under four non-negotiable invariants:
  *   1. Zero raw NUL-terminated string slicing (RCRE_Slice fat-pointers everywhere).
  *   2. Poison-on-close wrapped file descriptors (GNP_Fd).
  *   3. Single-threaded OS event reactor (kqueue / epoll + self-pipe signal serialization).

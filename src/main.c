@@ -1,6 +1,6 @@
 /**
  * @file main.c
- * @brief GNew Parallel (gnewp) Entry Point — Powered by ISO C23 & RCRE v1.1
+ * @brief GNew Parallel (gnewp) Entry Point — Powered by ISO C23 & RCRE v2.7
  */
 
 #include "gnewp.h"

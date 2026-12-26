@@ -7,7 +7,7 @@ is covered in [`../comparison.md`](../comparison.md).
 ## 1. What you actually get
 
 ```
-gnewp v0.2.2 = one static binary, 376 KiB
+gnewp v0.2.2 = one static binary, 283 KiB
               zero runtime dependencies (libc; libnvidia-ml.so.1 dlopen'd only when --gpus)
 ```
 
@@ -15,7 +15,7 @@ Source inventory (18.3 kLoC total, ≈15 kLoC of which is the vendored engine):
 
 | Module | Lines | Responsibility |
 | :--- | ---: | :--- |
-| `include/rcre.h` (vendored, RCRE v1.1) | 14,798 | Single-header C23 engine: arena allocators, fat-pointer slices, tensor views, **NEON/AVX SIMD HAL**, ML/NN/RT/MLIR layers (dead-code-eliminated at link) |
+| `include/rcre.h` (vendored, RCRE v2.7 core profile) | 14,044 | Single-header C23 core engine (`dist/rcre_core.h`): arena allocators, fat-pointer slices, `rcre_str`, `rcre_prof`, tensor/linalg core, **NEON/AVX2/AVX-512/WASM SIMD HAL** (unused code dead-code-eliminated at link) |
 | `src/rcre_impl.c` | 11 | The one `#define RCRE_IMPLEMENTATION` translation unit |
 | `include/gnewp.h` | 252 | Public ABI: `GNP_Config`, `GNP_Fd` (poison-on-close), `GNP_ItemVec`, result codes |
 | `src/cli/args.c` | 487 | Grammar: `:::`/`::::`/`:::::`, `--pipe`, `--colsep`, `--halt`, `--joblog`, quotas; strict GNU-compatible `--halt` |
@@ -29,9 +29,9 @@ Source inventory (18.3 kLoC total, ≈15 kLoC of which is the vendored engine):
 | `src/sys/engine_int.h` | 185 | Internal engine types (slot, batch, capture, ordered node) |
 | `src/main.c` + tests + benchmarks | ~1,900 | Entry, 24 suites / 410 assertions, A/B harness |
 
-The entire RCRE engine (arena → tensor → SIMD → ML) compiles into the one implementation
+The RCRE core profile (arena → slices/strings → tensor/linalg → SIMD HAL → profiler) compiles into the one implementation
 unit; at `-O3` the linker drops everything `gnewp` never calls, which is why the whole
-thing ships in **376 KiB** — smaller than GNU Parallel's *Perl wrapper alone* needs to
+thing ships in **283 KiB** — smaller than GNU Parallel's *Perl wrapper alone* needs to
 load.
 
 ## 2. A job's journey (the data path)

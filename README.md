@@ -4,7 +4,7 @@
 
 **Topology-, SIMD-I/O-, and Accelerator-Aware Modernization of GNU Parallel in ISO C23 + RCRE.**
 
-`gnewp` (v0.2.2) preserves the core zero-daemon Unix CLI ergonomics of GNU Parallel (`:::`, `::::`, `--pipe`, `{}`, `{.}`, `{/}`, `--colsep`, `--joblog`, `--resume-failed`, `-k`) while replacing the ~15,000-line Perl 5 interpreter core with a zero-dependency **ISO C23** systems engine powered by [**RCRE v1.1**](https://github.com/erolrecep/rcre).
+`gnewp` (v0.2.2) preserves the core zero-daemon Unix CLI ergonomics of GNU Parallel (`:::`, `::::`, `--pipe`, `{}`, `{.}`, `{/}`, `--colsep`, `--joblog`, `--resume-failed`, `-k`) while replacing the ~15,000-line Perl 5 interpreter core with a zero-dependency **ISO C23** systems engine powered by [**RCRE v2.7**](https://github.com/erolrecep/rcre).
 
 > 📖 **5-Page Technical E-Book:** ***GNew Parallel for Efficient Resource Management for Scientific Computing***  
 > [**📥 Download PDF**](./docs/GNew_Parallel_Scientific_Resource_Management_EBook.pdf?raw=1) &bull; [**Read Online (`docs/EBOOK.md`)**](./docs/EBOOK.md) &bull; [**View PDF in Repo**](./docs/GNew_Parallel_Scientific_Resource_Management_EBook.pdf)

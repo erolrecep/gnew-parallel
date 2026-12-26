@@ -2,7 +2,7 @@
 ## *A 5-Page Systems Engineering Guide to Topology-, SIMD-, and Accelerator-Aware Task Orchestration in ISO C23 & RCRE*
 
 > **Author**: Recep Erol, PhD  
-> **Version**: `gnewp` v0.2.2 (RCRE v1.1.0)  
+> **Version**: `gnewp` v0.2.2 (RCRE v2.7.0)  
 > **Download Printable Edition**: [**📥 Download 5-Page PDF E-Book**](./GNew_Parallel_Scientific_Resource_Management_EBook.pdf?raw=1) ([View in Repo](./GNew_Parallel_Scientific_Resource_Management_EBook.pdf))  
 > **Target Audience**: Computational Scientists, Bioinformatics & AI/ML Researchers, HPC Administrators, and Systems Engineers.
 
@@ -37,7 +37,7 @@ Yet hardware evolved radically while GNU Parallel's ~15,000-line **Perl 5** arch
 
 > [!IMPORTANT]
 > **The GNew Parallel (`gnewp`) Thesis**  
-> Preserve **core GNU Parallel CLI ergonomics** (`alias parallel='gnewp'`), replace the interpreted core with a zero-dependency **ISO C23 + RCRE v1.1** silicon-sympathetic engine, and deliver **2.0× to 23.6× faster apples-to-apples orchestration** (**3.24 GiB/s** `--pipe` streaming, **11.5× lower RAM**) plus **31×–60× cold-start amortization** via loss-proof `--worker` pools.
+> Preserve **core GNU Parallel CLI ergonomics** (`alias parallel='gnewp'`), replace the interpreted core with a zero-dependency **ISO C23 + RCRE v2.7** silicon-sympathetic engine, and deliver **2.0× to 23.6× faster apples-to-apples orchestration** (**3.24 GiB/s** `--pipe` streaming, **11.5× lower RAM**) plus **31×–60× cold-start amortization** via loss-proof `--worker` pools.
 
 ---
 
@@ -54,7 +54,7 @@ Choosing a systems language and foundational library for an OS-level scientific 
 | **HPC Cluster Portability** | Version & module drift | Toolchain / offline vendor cache friction | Compiles in **< 1.5 s** on any standard `clang` or `gcc` |
 | **Compile-Time & CI Safety** | Runtime crashes | Strong, steep edition/crate churn | Modern C23 `nullptr`, `[[nodiscard]]`, + ASan/UBSan & Fuzz CI |
 
-### 2.2 Why RCRE v1.1 Is the Ideal Engine Foundation
+### 2.2 Why RCRE v2.7 Is the Ideal Engine Foundation
 
 [**RCRE**](https://github.com/erolrecep/rcre) provides a battle-tested, **zero-external-dependency single-header (`include/rcre.h`)** compute and hardware-abstraction substrate:
 

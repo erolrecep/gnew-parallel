@@ -39,8 +39,8 @@ prep:
 all: $(BIN)
 
 sync-rcre:
-	@cp ../rcre/dist/rcre.h include/rcre.h
-	@echo "✅ Synced include/rcre.h from ../rcre/dist/rcre.h"
+	@cp ../rcre/dist/rcre_core.h include/rcre.h
+	@echo "✅ Synced include/rcre.h from ../rcre/dist/rcre_core.h"
 
 $(BIN): $(CORE_OBJS) $(MAIN_OBJ)
 	@mkdir -p bin
@@ -95,7 +95,7 @@ help:
 	@echo "=================================================================="
 	@echo "  make prep             Detect OS/Arch/Bitness and prepare build environment"
 	@echo "  make all              Build optimized bin/gnewp binary"
-	@echo "  make sync-rcre        Sync amalgamated include/rcre.h from ../rcre"
+	@echo "  make sync-rcre        Sync amalgamated include/rcre.h from ../rcre/dist/rcre_core.h"
 	@echo "  make test             Run unit & end-to-end integration tests"
 	@echo "  make test-extra       Run the extended edge-case suite only"
 	@echo "  make test-sanitizers  Run full suites under Clang ASan + UBSan"
