@@ -9,8 +9,8 @@
 > 📖 **5-Page Technical E-Book:** ***GNew Parallel for Efficient Resource Management for Scientific Computing***  
 > [**📥 Download PDF**](./docs/GNew_Parallel_Scientific_Resource_Management_EBook.pdf?raw=1) &bull; [**Read Online (`docs/EBOOK.md`)**](./docs/EBOOK.md) &bull; [**View PDF in Repo**](./docs/GNew_Parallel_Scientific_Resource_Management_EBook.pdf)
 
-**✅ Verified on three machines** — full 24-suite / 410-assertion battery + complete A/B benchmark vs GNU Parallel on:
-**Apple M5 Max** (macOS, 18-core) · **Raspberry Pi 5** (4× Cortex-A76, Debian 13) · **Raspberry Pi 4** (4× Cortex-A72, Debian 12).  
+**✅ Verified on nine machines** — full 26-suite / 492-assertion battery + sanitizer/UBSan + 25k fuzz + complete benchmark suite on:
+**Apple M5 Max** (macOS, 18-core) · **`dlbox`** (Threadripper 2950X x86-64 AVX2 + RTX 5060 Ti real NVML) · **Raspberry Pi 5** (`rpi5ai`, Debian 13) · **4× Raspberry Pi 4** (`rpi01`–`rpi04`, Debian 12) · **2× Jetson Nano** (`jetson4GB`/`jetson2GB`, Ubuntu 18.04).  
 → [**Audited benchmark results**](./docs/benchmarks.md) &nbsp;·&nbsp; [**Architecture deep-dive: the bits & bytes**](./docs/architecture.md)
 
 ---

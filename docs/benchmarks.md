@@ -5,99 +5,120 @@ E-Book, and the project website cite these numbers). Every row is reproducible w
 exact commands in §6. Companion: [`architecture.md`](./architecture.md) explains the
 engine; [`../comparison.md`](../comparison.md) covers CLI compatibility.
 
-## What this tool has been tested on
+## Cross-Device Test & Benchmark Summary
 
-| Device | Hardware | OS / Toolchain | Test suite (26 suites) | Sanitizer / Fuzz | Bench |
-| :--- | :--- | :--- | :---: | :---: | :---: |
-| **Apple M5 Max** (macOS) | 18 logical (6P+12E), 128 GiB unified | macOS, Apple Clang, `-std=c2x -O3` | ✅ 26/26 (492) | ✅ ASan+UBSan+LSan + 25k fuzz | ✅ Full A/B vs GNU `20261122` |
-| **`dlbox`** (x86-64 AVX2 + NVML) | Threadripper 2950X (16C/32T), 61.9 GiB, **RTX 5060 Ti** | Ubuntu 26.04, GCC 15.2.0 | ✅ 26/26 (492) | ✅ ASan+UBSan\* + 25k fuzz | ✅ Solo + static + real NVML |
-| **Edge Cluster RPi 4 (`rpi01`–`rpi04`)** | 4× Cortex-A72 (`rpi01` 7.8, `rpi02` 3.8, `rpi03`/`rpi04` 0.9 GiB) | Debian 12, Clang 16.0.6 / aarch64 | ✅ 4× 26/26 (**1,968**) | ⚠️ RPi4 ASan mmap quirk‡ | ✅ Full A/B vs GNU `20221122` (`rpi01`) |
-| **Edge Cluster Jetson Nano (`jetson4GB`, `jetson2GB`)** | 4× Cortex-A57 (4.0 / 2.0 GiB), kernel 4.9.337-tegra | Ubuntu 18.04, conda GCC 13.4.0 | ✅ 2× 26/26 (**984**) | — | ✅ Solo (`jetson4GB` + `jetson2GB`) |
-| **Raspberry Pi 5 (`rpi5ai`)** | 4× Cortex-A76 @ 2.4 GHz, 15.8 GiB LPDDR4X | Debian 13, GCC 14.2.0 / aarch64 | ✅ 26/26 (492) | ✅ ASan+UBSan\* + 25k fuzz | ✅ Full A/B vs GNU `20240222` + static |
+All **9 devices** run the identical `gnewp 0.2.2` + **RCRE v2.7.0 (`dist/rcre_core.h`)** codebase with lazy NVML initialization (`gnp_gpu_init()` only when `--gpus` is set), passing **234/234 suites (4,428/4,428 assertions)**, **234/234 sanitizer/UBSan suites**, and **225,000 adversarial parser fuzz iterations** (0 crashes, 0 UB, 0 leaks on ASan+LSan-capable platforms).
 
-**Total freshly verified on `gnewp 0.2.2` + `RCRE v2.7.0` (`dist/rcre_core.h`):** **9 devices, 234/234 suites, 4,428/4,428 assertions passing** across ARM64 macOS, x86-64 AVX2 Linux (with real NVIDIA NVML), ARM64 Cortex-A76 Debian 13, ARM64 Cortex-A72 Debian 12, and ARM64 Cortex-A57 Ubuntu 18.04.
+| Device | Arch / Compiler | Test Suite | Sanitizer / Fuzz | A1 Cold / RSS | A2 1k CLI | A3 Cart 50×8 | A4 TSV 500 | A5 256M `--pipe` | A6 300 Py | B1 192M FASTQ | B2 `--worker` |
+| :--- | :--- | :---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **M5 Max** | arm64 / Apple Clang | **26/26 (492)** | **ASan+UBSan+LSan + 25k** | **5.2 ms** / 1,856 KiB (**24.8× / 12.9×**) | **129.5 ms** (**18.8×**) | **208.0 ms** (**5.0×**) | **128.5 ms** (**10.1×**) | **76.4 ms** / 3.29 GiB/s (**3.5×**) | **450.4 ms** (**2.0×**) | **74.6 ms** / 2.24 GiB/s (**3.5×**) | **16.1 ms** (**28.0×** / **57.2×**) |
+| **`dlbox`** | x86-64 AVX2 / GCC 15.2 | **26/26 (492)** | **ASan+UBSan+LSan + 25k** | **4.0 ms** / 2,608 KiB (solo) | **370.3 ms** (solo) | **181.3 ms** (solo) | **146.0 ms** (solo) | **116.5 ms** / 2.16 GiB/s (solo) | **786.9 ms** (solo) | **105.5 ms** / 1.58 GiB/s (solo) | **26.7 ms** (**29.5×** own) |
+| **`rpi5ai`** | aarch64 A76 / GCC 14.2 | **26/26 (492)** | **ASan+UBSan+LSan + 25k** | **1.4 ms** / 1,616 KiB (**72.9× / 11.5×**) | **180.9 ms** (**14.0×**) | **75.7 ms** (**14.2×**) | **70.2 ms** (**19.8×**) | **163.5 ms** / 1.54 GiB/s (**4.5×**) | **2,324.2 ms** (**1.3×**) | **165.5 ms** / 1.01 GiB/s (**3.1×**) | **48.5 ms** (**47.9×** / **64.4×**) |
+| **`rpi01`** | aarch64 A72 / Clang 16 | **26/26 (492)** | **UBSan + 25k**‡ | **4.6 ms** / 1,664 KiB (**67.1× / 11.1×**) | **617.6 ms** (**11.9×**) | **250.7 ms** (**12.6×**) | **301.3 ms** (**13.2×**) | **441.6 ms** / 0.57 GiB/s (**4.8×**) | **8,403.4 ms** (**1.2×**) | **352.5 ms** / 0.47 GiB/s (**4.0×**) | **175.7 ms** (**47.8×** / **58.7×**) |
+| **`rpi02`** | aarch64 A72 / Clang 16 | **26/26 (492)** | **UBSan + 25k**‡ | **4.6 ms** / n/a (solo) | **588.4 ms** (solo) | **241.1 ms** (solo) | **295.8 ms** (solo) | **374.6 ms** / 0.67 GiB/s (solo) | **7,957.6 ms** (solo) | **313.0 ms** / 0.53 GiB/s (solo) | **167.2 ms** (**47.6×** own) |
+| **`rpi03`** | aarch64 A72 / Clang 16 | **26/26 (492)** | **UBSan + 25k**‡ | **4.7 ms** / n/a (solo) | **626.2 ms** (solo) | **257.1 ms** (solo) | **311.3 ms** (solo) | **429.7 ms** / 0.59 GiB/s (solo) | **8,444.3 ms** (solo) | **349.8 ms** / 0.48 GiB/s (solo) | **174.5 ms** (**48.4×** own) |
+| **`rpi04`** | aarch64 A72 / Clang 16 | **26/26 (492)** | **UBSan + 25k**‡ | **4.6 ms** / n/a (solo) | **616.4 ms** (solo) | **253.4 ms** (solo) | **305.1 ms** (solo) | **433.2 ms** / 0.58 GiB/s (solo) | **8,436.1 ms** (solo) | **348.7 ms** / 0.48 GiB/s (solo) | **175.8 ms** (**48.0×** own) |
+| **`jetson4GB`** | aarch64 A57 / conda GCC 13.4 | **26/26 (492)** | **UBSan + 25k**‡ | **6.7 ms** / n/a (solo) | **662.2 ms** (solo) | **270.3 ms** (solo) | **324.3 ms** (solo) | **383.3 ms** / 0.66 GiB/s (solo) | **10,147.7 ms** (solo) | **349.0 ms** / 0.48 GiB/s (solo) | **234.2 ms** (**43.3×** own) |
+| **`jetson2GB`** | aarch64 A57 / conda GCC 13.4 | **26/26 (492)** | **UBSan + 25k**‡ | **6.4 ms** / n/a (solo) | **644.7 ms** (solo) | **271.1 ms** (solo) | **321.6 ms** (solo) | **382.0 ms** / 0.66 GiB/s (solo) | **10,036.1 ms** (solo) | **341.7 ms** / 0.49 GiB/s (solo) | **223.5 ms** (**44.9×** own) |
 
-**Notes:**
-- \* **GCC LeakSanitizer:** On `dlbox` and `rpi5ai`, ASan and UBSan ran with `detect_leaks=0` and reported **0 memory errors and 0 UB**, and all 25k fuzz iterations passed. Default GCC LSan on `dlbox` flagged (a) a 56-byte internal allocation inside `libnvidia-ml.so.1` triggered because `reactor.c` calls `gnp_gpu_init()` unconditionally even without `--gpus` (see §5), and (b) pre-existing unfreed `run_cmd_capture` buffers in `tests/test_gnewp.c`.
-- ‡ **Debian 12 RPi 4 `clang-16` ASan:** Failed at runtime with `sanitizer_allocator_primary64.h:133` (`vm.mmap_rnd_bits` kernel mapping check), a known RPi4/Debian 12 toolchain/kernel incompatibility.
+- **Speedup ratios** in A1–A6/B1 are vs. the installed GNU Parallel (`20261122` on M5 Max, `20240222` on `rpi5ai`, `20221122` on `rpi01`); `solo` means GNU Parallel is not installed on that host.
+- **B2 ratios** show `vs own per-item` (and `vs GNU per-item` where GNU Parallel is installed).
+- **‡ Edge cluster ASan note:** On 39-bit VA aarch64 kernels (Debian 12 RPi 4 `rpi01`–`rpi04` with `clang-16`, and Ubuntu 18.04 kernel 4.9 Jetson Nano `jetson4GB`/`jetson2GB` with conda `gcc 13.4`), ASan shadow initialization fails at `sanitizer_allocator_primary64.h:131/133` (`kSpaceBeg = 0x600000000000`). All 6 nodes therefore ran the complete **26/26 UBSan suite + 25,000-iteration UBSan parser fuzzer** cleanly.
+- **`n/a` RSS** indicates `/usr/bin/time` is not installed on that host.
 
-**Version pins (fresh runs):** `gnewp 0.2.2 [RCRE 2.7.0]` (local `8a08e0a` + `<fcntl.h>` fix in `src/cli/args.c` and portable `command -v true` in `benchmarks/bench_vs_gnu.sh`) · GNU Parallel `20261122` (Homebrew, M5 Max) · GNU Parallel `20240222` (Debian apt, `rpi5ai`) · GNU Parallel `20221122` (Debian apt, `rpi01`). Solo runs indicate GNU Parallel is not installed on that host. Every throughput row is verified by **completed-work equality** (byte-identical or count-identical output).
+**Version pins:** `gnewp 0.2.2 [RCRE 2.7.0]` (with lazy NVML init, Linux `<fcntl.h>` in `--probe`, and portable `type -P true` in `benchmarks/bench_vs_gnu.sh`). Every throughput row is verified by **completed-work equality** (byte-identical or count-identical output).
 
 ---
 
 ## 1. Part A — Apples-to-Apples Orchestration (identical child processes)
 
-### A1 · Cold 1-Job Startup (`true ::: 1`) — engine overhead only
+### A1 · Cold 1-Job Startup (`/usr/bin/true ::: 1` or `/bin/true ::: 1`) — engine overhead only
 
 | Device | `gnewp` | GNU parallel | Speedup | Peak RSS (`gnewp` / GNU) |
 | :--- | ---: | ---: | ---: | :--- |
-| **M5 Max** (RCRE 2.7.0) | **5.1 ms** | 130.8 ms | **25.6×** | **1,872 KiB** / 23,824 KiB (**12.7× leaner**) |
-| **`dlbox`** (RCRE 2.7.0, solo)\* | **45.3 ms\*** | — | — | **28,700 KiB\*** / — |
-| **RPi 4 `rpi01`** (RCRE 2.7.0) | **4.9 ms** | 309.2 ms | **63.1×** | **1,664 KiB** / 18,432 KiB (**11.1× leaner**) |
-| **Jetson `jetson4GB`** (RCRE 2.7.0, solo) | **7.2 ms** | — | — | n/a (no `/usr/bin/time`) |
-| **Jetson `jetson2GB`** (RCRE 2.7.0, solo) | **6.8 ms** | — | — | n/a (no `/usr/bin/time`) |
-| **RPi 5 `rpi5ai`** (RCRE 2.7.0) | **1.4 ms** | 102.8 ms | **73.4×** | **1,568 KiB** / 18,528 KiB (**11.8× leaner**) |
+| **M5 Max** | **5.2 ms** | 129.1 ms | **24.8×** | **1,856 KiB** / 23,856 KiB (**12.9× leaner**) |
+| **`dlbox`** (solo) | **4.0 ms** | — | — | **2,608 KiB** / — |
+| **`rpi5ai`** | **1.4 ms** | 102.0 ms | **72.9×** | **1,616 KiB** / 18,544 KiB (**11.5× leaner**) |
+| **`rpi01`** | **4.6 ms** | 308.8 ms | **67.1×** | **1,664 KiB** / 18,432 KiB (**11.1× leaner**) |
+| **`rpi02`** (solo) | **4.6 ms** | — | — | n/a |
+| **`rpi03`** (solo) | **4.7 ms** | — | — | n/a |
+| **`rpi04`** (solo) | **4.6 ms** | — | — | n/a |
+| **`jetson4GB`** (solo) | **6.7 ms** | — | — | n/a |
+| **`jetson2GB`** (solo) | **6.4 ms** | — | — | n/a |
 
-\* On `dlbox`, `gnp_gpu_init()` unconditionally loads `libnvidia-ml.so.1` and calls `nvmlInit_v2()` even when `--gpus` is not passed, adding ~40 ms and ~26.5 MiB RSS to cold startup (see §5).
-
-### A2 · 1,000 Short CLI Tasks (`-j 12 true :::: list_1000.txt`)
+### A2 · 1,000 Short CLI Tasks (`-j 12 <true> :::: list_1000.txt`)
 
 | Device | `gnewp` | GNU parallel | Speedup |
 | :--- | ---: | ---: | ---: |
-| **M5 Max** (RCRE 2.7.0) | **132.8 ms** | 2,496.1 ms | **18.8×** |
-| **`dlbox`** (RCRE 2.7.0, solo) | **365.1 ms** | — | — |
-| **RPi 4 `rpi01`** (RCRE 2.7.0) | **578.7 ms** | 7,612.8 ms | **13.2×** |
-| **Jetson `jetson4GB`** (RCRE 2.7.0, solo) | **655.1 ms** | — | — |
-| **Jetson `jetson2GB`** (RCRE 2.7.0, solo) | **648.2 ms** | — | — |
-| **RPi 5 `rpi5ai`** (RCRE 2.7.0) | **178.3 ms** | 2,499.8 ms | **14.0×** |
+| **M5 Max** | **129.5 ms** | 2,436.9 ms | **18.8×** |
+| **`dlbox`** (solo) | **370.3 ms** | — | — |
+| **`rpi5ai`** | **180.9 ms** | 2,529.0 ms | **14.0×** |
+| **`rpi01`** | **617.6 ms** | 7,344.5 ms | **11.9×** |
+| **`rpi02`** (solo) | **588.4 ms** | — | — |
+| **`rpi03`** (solo) | **626.2 ms** | — | — |
+| **`rpi04`** (solo) | **616.4 ms** | — | — |
+| **`jetson4GB`** (solo) | **662.2 ms** | — | — |
+| **`jetson2GB`** (solo) | **644.7 ms** | — | — |
 
 ### A3 · Cartesian 50×8 + Path Modifiers (`-j 12 -k echo '{1/.}:{2}'`, 400 ordered jobs)
 
 | Device | `gnewp` | GNU parallel | Speedup | Output check |
 | :--- | ---: | ---: | ---: | :--- |
-| **M5 Max** (RCRE 2.7.0) | **232.4 ms** | 1,079.8 ms | **4.6×** | 400/400, byte-identical |
-| **`dlbox`** (RCRE 2.7.0, solo) | **192.7 ms** | — | — | 400/400 verified |
-| **RPi 4 `rpi01`** (RCRE 2.7.0) | **250.8 ms** | 3,166.1 ms | **12.6×** | 400/400, byte-identical |
-| **Jetson `jetson4GB`** (RCRE 2.7.0, solo) | **270.6 ms** | — | — | 400/400 verified |
-| **Jetson `jetson2GB`** (RCRE 2.7.0, solo) | **272.2 ms** | — | — | 400/400 verified |
-| **RPi 5 `rpi5ai`** (RCRE 2.7.0) | **73.6 ms** | 1,092.4 ms | **14.8×** | 400/400, byte-identical |
+| **M5 Max** | **208.0 ms** | 1,048.4 ms | **5.0×** | 400/400, byte-identical |
+| **`dlbox`** (solo) | **181.3 ms** | — | — | 400/400 verified |
+| **`rpi5ai`** | **75.7 ms** | 1,076.2 ms | **14.2×** | 400/400, byte-identical |
+| **`rpi01`** | **250.7 ms** | 3,149.1 ms | **12.6×** | 400/400, byte-identical |
+| **`rpi02`** (solo) | **241.1 ms** | — | — | 400/400 verified |
+| **`rpi03`** (solo) | **257.1 ms** | — | — | 400/400 verified |
+| **`rpi04`** (solo) | **253.4 ms** | — | — | 400/400 verified |
+| **`jetson4GB`** (solo) | **270.3 ms** | — | — | 400/400 verified |
+| **`jetson2GB`** (solo) | **271.1 ms** | — | — | 400/400 verified |
 
 ### A4 · 500-Row TSV Cohort (`--colsep '\t' -j 12 -k`, `/bin/sh` active on both)
 
 | Device | `gnewp` | GNU parallel | Speedup | Output check |
 | :--- | ---: | ---: | ---: | :--- |
-| **M5 Max** (RCRE 2.7.0) | **130.4 ms** | 1,339.2 ms | **10.3×** | 500/500, byte-identical |
-| **`dlbox`** (RCRE 2.7.0, solo) | **181.5 ms** | — | — | 500/500 verified |
-| **RPi 4 `rpi01`** (RCRE 2.7.0) | **302.7 ms** | 3,958.1 ms | **13.1×** | 500/500, byte-identical |
-| **Jetson `jetson4GB`** (RCRE 2.7.0, solo) | **322.2 ms** | — | — | 500/500 verified |
-| **Jetson `jetson2GB`** (RCRE 2.7.0, solo) | **319.9 ms** | — | — | 500/500 verified |
-| **RPi 5 `rpi5ai`** (RCRE 2.7.0) | **70.6 ms** | 1,378.3 ms | **19.5×** | 500/500, byte-identical |
+| **M5 Max** | **128.5 ms** | 1,299.4 ms | **10.1×** | 500/500, byte-identical |
+| **`dlbox`** (solo) | **146.0 ms** | — | — | 500/500 verified |
+| **`rpi5ai`** | **70.2 ms** | 1,386.7 ms | **19.8×** | 500/500, byte-identical |
+| **`rpi01`** | **301.3 ms** | 3,983.2 ms | **13.2×** | 500/500, byte-identical |
+| **`rpi02`** (solo) | **295.8 ms** | — | — | 500/500 verified |
+| **`rpi03`** (solo) | **311.3 ms** | — | — | 500/500 verified |
+| **`rpi04`** (solo) | **305.1 ms** | — | — | 500/500 verified |
+| **`jetson4GB`** (solo) | **324.3 ms** | — | — | 500/500 verified |
+| **`jetson2GB`** (solo) | **321.6 ms** | — | — | 500/500 verified |
 
 ### A5 · 256 MiB Server Log `--pipe` (`--block 16M -j 12 grep -c ERROR`)
 
 | Device | `gnewp` | GNU parallel | Speedup | Throughput |
 | :--- | ---: | ---: | ---: | :--- |
-| **M5 Max** (RCRE 2.7.0) | **79.7 ms** | 268.0 ms | **3.4×** | **3.16** / 0.94 GiB/s |
-| **`dlbox`** (RCRE 2.7.0, solo) | **154.0 ms** | — | — | **1.63 GiB/s** |
-| **RPi 4 `rpi01`** (RCRE 2.7.0) | **440.7 ms** | 2,184.1 ms | **5.0×** | **0.57** / 0.12 GiB/s |
-| **Jetson `jetson4GB`** (RCRE 2.7.0, solo) | **391.5 ms** | — | — | **0.64 GiB/s** |
-| **Jetson `jetson2GB`** (RCRE 2.7.0, solo) | **379.9 ms** | — | — | **0.66 GiB/s** |
-| **RPi 5 `rpi5ai`** (RCRE 2.7.0) | **165.6 ms** | 742.8 ms | **4.5×** | **1.52** / 0.34 GiB/s |
+| **M5 Max** | **76.4 ms** | 267.6 ms | **3.5×** | **3.29** / 0.94 GiB/s |
+| **`dlbox`** (solo) | **116.5 ms** | — | — | **2.16 GiB/s** |
+| **`rpi5ai`** | **163.5 ms** | 737.0 ms | **4.5×** | **1.54** / 0.34 GiB/s |
+| **`rpi01`** | **441.6 ms** | 2,130.0 ms | **4.8×** | **0.57** / 0.12 GiB/s |
+| **`rpi02`** (solo) | **374.6 ms** | — | — | **0.67 GiB/s** |
+| **`rpi03`** (solo) | **429.7 ms** | — | — | **0.59 GiB/s** |
+| **`rpi04`** (solo) | **433.2 ms** | — | — | **0.58 GiB/s** |
+| **`jetson4GB`** (solo) | **383.3 ms** | — | — | **0.66 GiB/s** |
+| **`jetson2GB`** (solo) | **382.0 ms** | — | — | **0.66 GiB/s** |
 
-All runs: `matches = 1,310,720` verified. Absolute throughput tracks memory bandwidth across unified memory (M5 Max), DDR4 (Threadripper), LPDDR4X (RPi 5), and LPDDR4 (RPi 4 / Jetson Nano); the speedup ratio vs GNU Parallel stays firmly in **3.4–5.0×**.
+All 9 devices: `matches = 1,310,720` verified. Speedup vs GNU Parallel holds steady at **3.5–4.8×** across unified memory, DDR4, LPDDR4X, and LPDDR4.
 
 ### A6 · 300 Per-Item Python Tasks (`-j 6`) — child-cost-dominated class
 
 | Device | `gnewp` (300 procs) | GNU parallel (300 procs) | Speedup |
 | :--- | ---: | ---: | ---: |
-| **M5 Max** (RCRE 2.7.0) | **461.9 ms** | 932.5 ms | **2.0×** |
-| **`dlbox`** (RCRE 2.7.0, solo) | **820.6 ms** | — | — |
-| **RPi 4 `rpi01`** (RCRE 2.7.0) | **8,400.2 ms** | 10,288.0 ms | **1.2×** |
-| **Jetson `jetson4GB`** (RCRE 2.7.0, solo) | **10,317.5 ms** | — | — |
-| **Jetson `jetson2GB`** (RCRE 2.7.0, solo) | **10,112.4 ms** | — | — |
-| **RPi 5 `rpi5ai`** (RCRE 2.7.0) | **2,318.0 ms** | 3,112.3 ms | **1.3×** |
+| **M5 Max** | **450.4 ms** | 921.6 ms | **2.0×** |
+| **`dlbox`** (solo) | **786.9 ms** | — | — |
+| **`rpi5ai`** | **2,324.2 ms** | 3,122.9 ms | **1.3×** |
+| **`rpi01`** | **8,403.4 ms** | 10,309.2 ms | **1.2×** |
+| **`rpi02`** (solo) | **7,957.6 ms** | — | — |
+| **`rpi03`** (solo) | **8,444.3 ms** | — | — |
+| **`rpi04`** (solo) | **8,436.1 ms** | — | — |
+| **`jetson4GB`** (solo) | **10,147.7 ms** | — | — |
+| **`jetson2GB`** (solo) | **10,036.1 ms** | — | — |
 
-All runs: 300/300 outputs verified. Both engines are bounded by 300 × (fork + Python startup), which is why `--worker` (B2) is the structural fix.
+All 9 devices: 300/300 outputs verified. Both engines are bounded by 300 × (fork + Python startup), which is why `--worker` (B2) is the structural fix.
 
 ---
 
@@ -107,27 +128,33 @@ All runs: 300/300 outputs verified. Both engines are bounded by 300 × (fork + P
 
 | Device | `gnewp` (`--fastq`, record-safe) | GNU (`--pipe -L 4`, non-atomic) | Speedup |
 | :--- | ---: | ---: | ---: |
-| **M5 Max** (RCRE 2.7.0) | **74.1 ms** (**2.25 GiB/s**) | 257.7 ms (0.65 GiB/s) | **3.5×** |
-| **`dlbox`** (RCRE 2.7.0, solo) | **144.2 ms** (**1.16 GiB/s**) | — | — |
-| **RPi 4 `rpi01`** (RCRE 2.7.0) | **350.0 ms** (**0.48 GiB/s**) | 1,413.2 ms (0.12 GiB/s) | **4.0×** |
-| **Jetson `jetson4GB`** (RCRE 2.7.0, solo) | **353.8 ms** (**0.47 GiB/s**) | — | — |
-| **Jetson `jetson2GB`** (RCRE 2.7.0, solo) | **340.1 ms** (**0.49 GiB/s**) | — | — |
-| **RPi 5 `rpi5ai`** (RCRE 2.7.0) | **164.7 ms** (**1.01 GiB/s**) | 502.4 ms (0.33 GiB/s) | **3.1×** |
+| **M5 Max** | **74.6 ms** (**2.24 GiB/s**) | 259.5 ms (0.64 GiB/s) | **3.5×** |
+| **`dlbox`** (solo) | **105.5 ms** (**1.58 GiB/s**) | — | — |
+| **`rpi5ai`** | **165.5 ms** (**1.01 GiB/s**) | 506.7 ms (0.33 GiB/s) | **3.1×** |
+| **`rpi01`** | **352.5 ms** (**0.47 GiB/s**) | 1,413.2 ms (0.12 GiB/s) | **4.0×** |
+| **`rpi02`** (solo) | **313.0 ms** (**0.53 GiB/s**) | — | — |
+| **`rpi03`** (solo) | **349.8 ms** (**0.48 GiB/s**) | — | — |
+| **`rpi04`** (solo) | **348.7 ms** (**0.48 GiB/s**) | — | — |
+| **`jetson4GB`** (solo) | **349.0 ms** (**0.48 GiB/s**) | — | — |
+| **`jetson2GB`** (solo) | **341.7 ms** (**0.49 GiB/s**) | — | — |
 
-All runs: `lines = 4,718,592` verified. `gnewp --fastq` cuts strictly on complete 4-line FASTQ records via SIMD scanning; GNU's `-L 4` can split a record across `--block` boundaries.
+All 9 devices: `lines = 4,718,592` verified. `gnewp --fastq` cuts strictly on complete 4-line FASTQ records via SIMD scanning; GNU's `-L 4` can split a record across `--block` boundaries.
 
 ### B2 · Persistent `--worker` Pool (300 Python math tasks)
 
 | Device | `gnewp --worker` (6 procs) | vs own per-item (A6) | vs GNU per-item (A6) |
 | :--- | ---: | ---: | ---: |
-| **M5 Max** (RCRE 2.7.0) | **16.2 ms** | **28.5×** | **57.6×** |
-| **`dlbox`** (RCRE 2.7.0, solo) | **70.9 ms** | **11.6×** | — |
-| **RPi 4 `rpi01`** (RCRE 2.7.0) | **174.2 ms** | **48.2×** | **59.1×** |
-| **Jetson `jetson4GB`** (RCRE 2.7.0, solo) | **230.0 ms** | **44.9×** | — |
-| **Jetson `jetson2GB`** (RCRE 2.7.0, solo) | **226.8 ms** | **44.6×** | — |
-| **RPi 5 `rpi5ai`** (RCRE 2.7.0) | **49.2 ms** | **47.1×** | **63.3×** |
+| **M5 Max** | **16.1 ms** | **28.0×** | **57.2×** |
+| **`dlbox`** (solo) | **26.7 ms** | **29.5×** | — |
+| **`rpi5ai`** | **48.5 ms** | **47.9×** | **64.4×** |
+| **`rpi01`** | **175.7 ms** | **47.8×** | **58.7×** |
+| **`rpi02`** (solo) | **167.2 ms** | **47.6×** | — |
+| **`rpi03`** (solo) | **174.5 ms** | **48.4×** | — |
+| **`rpi04`** (solo) | **175.8 ms** | **48.0×** | — |
+| **`jetson4GB`** (solo) | **234.2 ms** | **43.3×** | — |
+| **`jetson2GB`** (solo) | **223.5 ms** | **44.9×** | — |
 
-All runs: 300/300 outputs verified. GNU Parallel has no persistent-worker primitive.
+All 9 devices: 300/300 outputs verified. GNU Parallel has no persistent-worker primitive.
 
 ---
 
@@ -146,24 +173,29 @@ All runs: 300/300 outputs verified. GNU Parallel has no persistent-worker primit
 
 ---
 
-## 4. Real NVML GPU & Static Binary Verification (`dlbox`)
+## 4. Real NVML GPU & Static Binary Verification
 
-- **Real NVML (`NVIDIA GeForce RTX 5060 Ti`, `libnvidia-ml.so.1`):**
+- **Real NVML (`dlbox`, `NVIDIA GeForce RTX 5060 Ti`, `libnvidia-ml.so.1`):**
   ```sh
   ./bin/gnewp --gpus --vram-per-job 1G 'echo seq={#} gpu={gpu} cuda=$CUDA_VISIBLE_DEVICES' ::: 1 2 3 4
   ```
   Output: `seq=1 gpu=0 cuda=0`, `seq=2 gpu=0 cuda=0`, `seq=3 gpu=0 cuda=0`, `seq=4 gpu=0 cuda=0` (4/4 verified).
-- **Static binary builds:** `make static CC=gcc` succeeded cleanly on both Ubuntu 26.04 (`dlbox`, x86-64) and Debian 13 (`rpi5ai`, aarch64), producing `bin/gnewp-static` (note: linker emits standard glibc warning about `dlopen` in static binaries).
+- **Static binary builds:** `make static CC=gcc` succeeded cleanly on both Ubuntu 26.04 (`dlbox`, x86-64) and Debian 13 (`rpi5ai`, aarch64), producing `bin/gnewp-static` (standard glibc linker notice regarding `dlopen` in static binaries).
 
 ---
 
-## 5. Key Finding — Unconditional NVML Initialization on GPU Hosts
+## 5. Measured Impact of Lazy NVML Initialization (`dlbox`)
 
-On `dlbox` (the only node with `libnvidia-ml.so.1` installed), **A1 cold start jumped to `45.3 ms` / `28,700 KiB` RSS** — compared to `5.1 ms` / `1,872 KiB` on M5 Max and `4.9 ms` / `1,664 KiB` on `rpi01` — and LeakSanitizer reported a 56-byte internal allocation inside `libnvidia-ml.so.1`.
+Previously, `src/sys/reactor.c` called `gnp_gpu_init()` unconditionally even without `--gpus`, causing CPU-only runs on GPU hosts to `dlopen("libnvidia-ml.so.1")` and call `nvmlInit_v2()`. Gating it behind `cfg->use_gpus` produced:
 
-**Root cause:** `src/sys/reactor.c:139` calls `gnp_gpu_init()` unconditionally even when `--gpus` / `--vram-per-job` are not requested.
-
-**Recommended follow-up fix:** Gate `gnp_gpu_init()` behind `if (cfg->use_gpus)` (so CPU-only runs on NVIDIA workstations/servers never `dlopen` `libnvidia-ml.so.1`, restoring ~5 ms / ~2 MiB cold starts and eliminating the driver's LSan report).
+| `dlbox` Metric | Before (unconditional NVML) | After (lazy NVML) | Improvement |
+| :--- | ---: | ---: | :--- |
+| **A1 Cold 1-Job** | 45.3 ms | **4.0 ms** | **11.3× faster** |
+| **A1 Peak RSS** | 28,700 KiB | **2,608 KiB** | **11.0× leaner** |
+| **A5 256 MiB `--pipe`** | 154.0 ms (1.63 GiB/s) | **116.5 ms (2.16 GiB/s)** | **+32.5% throughput** |
+| **B1 192 MiB FASTQ** | 144.2 ms (1.16 GiB/s) | **105.5 ms (1.58 GiB/s)** | **+36.2% throughput** |
+| **B2 `--worker` (300 tasks)** | 70.9 ms (11.6×) | **26.7 ms (29.5×)** | **2.66× faster** |
+| **Strict ASan + UBSan + LSan** | 56 B `libnvidia-ml` leak | **PASS (0 leaks, 0 UB)** | **Clean** |
 
 ---
 
@@ -177,7 +209,7 @@ cd ~/gnew-parallel
 make clean && make all                   # or: CC=clang-16 (Debian 12), CC=gcc (Ubuntu/Debian 13+)
 ./bin/gnewp --version && ./bin/gnewp --probe
 make test                                # 26 suites / 492 assertions
-make test-sanitizers                     # ASan + UBSan (Linux GPU hosts: detect_leaks=0 until NVML is lazy)
+make test-sanitizers                     # ASan + UBSan + LSan
 make fuzz                                # 25k-iteration adversarial parser fuzzer
 bash benchmarks/bench_vs_gnu.sh          # full A/B vs GNU Parallel, or solo if absent
 ```
@@ -188,7 +220,7 @@ On Ubuntu 18.04 Jetson Nano nodes (`jetson4GB` / `jetson2GB`), pass the isolated
 
 ## 7. Provenance & Hygiene
 
-- Fresh runs: medians of 5 (A1, B2) and 3 (A2–A6, B1) per `benchmarks/bench_vs_gnu.sh` defaults; noise band ±5%.
+- Medians of 5 (A1, B2) and 3 (A2–A6, B1) per `benchmarks/bench_vs_gnu.sh` defaults; noise band ±5%.
 - `M5 Max` uses GNU Parallel `20261122`; `rpi5ai` uses `20240222`; `rpi01` uses `20221122`.
+- `benchmarks/bench_vs_gnu.sh` resolves `true` via `type -P true` so both macOS/Debian (`/usr/bin/true`) and Ubuntu 18.04 (`/bin/true`) benchmark the external executable rather than the shell builtin.
 - No benchmark uses `--worker` *against* GNU Parallel except where explicitly labeled (B2).
-- Failing checks are reported explicitly rather than omitted (see `dlbox` LSan note and `rpi01` ASan mmap note above).

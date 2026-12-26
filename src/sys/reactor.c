@@ -146,7 +146,9 @@ int gnp_engine_run_audit(const GNP_Config* cfg,
     st->scratch_arena = rcre_arena_create(4 * 1024 * 1024);
     if (!st->scratch_arena) return -1;
 
-    st->gpu_mgr = gnp_gpu_init(cfg->gpu_limit, cfg->vram_per_job_mb, perm_arena);
+    st->gpu_mgr = cfg->use_gpus
+                  ? gnp_gpu_init(cfg->gpu_limit, cfg->vram_per_job_mb, perm_arena)
+                  : nullptr;
     st->num_slots = gnp_int_resolve_slot_count(cfg);
     if (cfg->use_gpus && cfg->jobs == 0 && gnp_gpu_count(st->gpu_mgr) > 0) {
         st->num_slots = gnp_gpu_count(st->gpu_mgr);

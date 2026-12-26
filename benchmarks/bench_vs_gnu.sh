@@ -8,7 +8,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export GNEWP_NO_TIPS=1
 GNEWP="./bin/gnewp"
-TRUE_BIN="$(command -v true)"
+TRUE_BIN="$(type -P true 2>/dev/null || command -v true)"
 
 if [[ ! -x "$GNEWP" ]]; then
     echo "error: $GNEWP not found — run 'make all' first" >&2

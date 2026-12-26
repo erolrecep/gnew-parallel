@@ -229,7 +229,8 @@ static void test_quoted_splitter_matrix(void) {
     FILE* mf = fopen(marker, "rb");
     ASSERT_NOT_NULL(mf);
     char mbuf[256] = {0};
-    (void)fread(mbuf, 1, sizeof(mbuf) - 1, mf);
+    size_t mn = fread(mbuf, 1, sizeof(mbuf) - 1, mf);
+    (void)mn;
     fclose(mf);
     unlink(marker);
     unlink(script);
