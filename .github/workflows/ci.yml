@@ -40,6 +40,9 @@ jobs:
       - name: Run Unit & End-to-End Integration Suite
         run: make CC=${{ matrix.cc }} test
 
+      - name: Run Scientific Workflow Examples
+        run: make CC=${{ matrix.cc }} test-examples
+
       - name: Run AddressSanitizer + UndefinedBehaviorSanitizer Gate
         env:
           ASAN_OPTIONS: halt_on_error=1

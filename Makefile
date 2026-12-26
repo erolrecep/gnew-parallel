@@ -30,7 +30,7 @@ BIN       = bin/gnewp
 HDRS      = include/gnewp.h include/rcre.h src/sys/engine_int.h tests/test_framework.h tests/runutil.h
 
 .DEFAULT_GOAL := help
-.PHONY: help prep all static sync-rcre test test-extra test-sanitizers fuzz bench clean
+.PHONY: help prep all static sync-rcre test test-extra test-examples test-sanitizers fuzz bench clean
 
 prep:
 	@chmod +x scripts/prep.sh 2>/dev/null || true
@@ -74,6 +74,14 @@ test: $(BIN) bin/test_gnewp bin/test_gnewp_extra
 test-extra: $(BIN) bin/test_gnewp_extra
 	@bin/test_gnewp_extra
 
+test-examples: $(BIN)
+	@echo "🔬 Running 5 Scientific Workflow Examples..."
+	@for wf in examples/workflows/0*/run.sh; do \
+		echo "  -> $$wf"; \
+		bash "$$wf" || exit 1; \
+	done
+	@echo "✅ All 5 Scientific Workflows Passed!"
+
 test-sanitizers:
 	@mkdir -p bin
 	@echo "🛡️ Building GNew Parallel & Test Suites with AddressSanitizer + UBSan..."
@@ -108,6 +116,7 @@ help:
 	@echo "  make sync-rcre        Sync amalgamated include/rcre.h from ../rcre/dist/rcre_core.h"
 	@echo "  make test             Run unit & end-to-end integration tests"
 	@echo "  make test-extra       Run the extended edge-case suite only"
+	@echo "  make test-examples    Run all 5 scientific workflow examples"
 	@echo "  make test-sanitizers  Run full suites under Clang ASan + UBSan"
 	@echo "  make fuzz             Run 25k-iteration adversarial parser fuzzer"
 	@echo "  make bench            Benchmark bin/gnewp vs Perl GNU Parallel"
