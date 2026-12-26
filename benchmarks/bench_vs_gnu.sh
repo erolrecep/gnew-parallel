@@ -6,6 +6,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+export GNEWP_NO_TIPS=1
 GNEWP="./bin/gnewp"
 
 if [[ ! -x "$GNEWP" ]]; then

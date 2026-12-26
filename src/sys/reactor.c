@@ -103,6 +103,17 @@ void gnp_int_reactor_watch_proc(EngineState* st, pid_t pid, uint32_t slot_idx) {
 #endif
 }
 
+static bool is_heavy_interpreter(RCRE_Slice cmd0) {
+    RCRE_Slice base = rcre_path_basename(cmd0);
+    return rcre_slice_eq_cstr(base, "python")  ||
+           rcre_slice_eq_cstr(base, "python3") ||
+           rcre_slice_eq_cstr(base, "node")    ||
+           rcre_slice_eq_cstr(base, "ruby")    ||
+           rcre_slice_eq_cstr(base, "perl")    ||
+           rcre_slice_eq_cstr(base, "Rscript") ||
+           rcre_slice_eq_cstr(base, "julia");
+}
+
 /* ========================================================================= */
 /* Top-Level Engine Entry                                                    */
 /* ========================================================================= */
@@ -264,6 +275,16 @@ int gnp_engine_run_audit(const GNP_Config* cfg,
             return -1;
         }
     }
+    if (!cfg->worker_mode && !cfg->pipe_mode && !cfg->dry_run &&
+        st->total_arg_jobs > 20 && cfg->num_cmd_tokens > 0 &&
+        getenv("GNEWP_NO_TIPS") == nullptr &&
+        is_heavy_interpreter(cfg->cmd_tokens[0])) {
+        RCRE_Slice base = rcre_path_basename(cfg->cmd_tokens[0]);
+        fprintf(stderr,
+                "gnewp: tip: %zu per-item '%.*s' invocations detected; --worker amortizes interpreter startup across %zu persistent processes (set GNEWP_NO_TIPS=1 to silence)\n",
+                st->total_arg_jobs, (int)base.len, (const char*)base.data, st->num_slots);
+    }
+
     st->engine_start_ns = rcre_prof_now_ns();
     gnp_int_dispatch_available_slots(st);
 

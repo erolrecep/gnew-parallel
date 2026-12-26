@@ -128,7 +128,7 @@ Turn the macOS-only `--cores` into a real cross-device knob, and make auto-`-j` 
 
 | Item | Detail | Expected gain |
 |---|---|---|
-| **`--cores=perf\|eff` on Linux = big.LITTLE affinity** | Detect core groups from `/proc/cpuinfo` `CPU part` + `topology/` (RPi4: 4× A72 + 4× A53; Orin: A78AE clusters; x86: L3 groups). `perf` → `sched_setaffinity` to the big group for *children* (new `POSIX_SPAWN_SETSIG…` sibling: `posix_spawnattr_setaffinity_np`); `eff` → small group; `all` → no pinning. RPi5 (homogeneous) → clean no-op with a one-line note | **Up to 1.5–2× on RPi4** for latency-sensitive batches (A72 ≈ 2× A53 IPC); removes noisy-neighbor surprises on shared SBCs |
+| **`--cores=perf\|eff` on Linux = big.LITTLE affinity** | ✅ **implemented** (cpufreq max-freq tiers with `/proc/cpuinfo` `CPU part` fallback; `sched_setaffinity` post-spawn; soft no-op on homogeneous CPUs). Verify on 8-CPU big.LITTLE hardware when available | **Up to 1.5–2× on RPi4** for latency-sensitive batches (A72 ≈ 2× A53 IPC); removes noisy-neighbor surprises on shared SBCs |
 | **Auto-`-j` = min(quota, physical-cores), documented** | Already resolves to 4 on the Pi; make the *bench* and the *marketing copy* use it (fixed `-j 12` on a 4-core box costs 7% of A2) | 5–10% on A2-class at SBC core counts; correct story in README/comparison |
 | **Adaptive slot pressure** | The PSI `--no-mem-guard` throttle exists; extend with load-aware *slot shrink* when `sched_getloadavg` > 1.5×cores (shared devices like this Pi, which also runs the user's uvicorn app) | Protects interactive use; avoids the -j12≈-j8 regression in noisy conditions |
 | **Verification** | `-j` sweep + A2/A3 re-run on rpi5 + RPi4 borrow; affinity proven by `taskset -p` on children in a new e2e test | gate: no regression on M5; affinity assert green on arm |
@@ -138,9 +138,9 @@ LPDDR4X caps single-stream at ~4.5 GiB/s; every byte copied in userspace is *dou
 
 | Item | Detail | Expected gain |
 |---|---|---|
-| **Pipe buffer auto-sized to `--block`** | `F_SETPIPE_SZ = min(block, /proc/sys/fs/pipe-max-size)` per capture pipe (currently fixed 1 MiB) | fewer capture `read()` syscalls on `--block 8–16M` workloads; est. **10–20% on A5/B1-class** |
-| **Zero-copy ordered commit (`splice`/`sendfile`)** | When a `-k` parked node spilled to a file *and* stdout is a pipe, `splice()` file→pipe instead of the 64 KiB userspace bounce; file/terminal stdout keeps the current path | measured commit path is only ~5–10% of A3-class today → **5–15% on big-output `-k` pipelines** (honest rating after the 54 ms/32 MiB measurement) |
-| **`MADV_DONTNEED` walk on the mmap input** | Free consumed file pages as chunks commit (keeps 8 GiB-class inputs out of the 16 GiB RAM envelope on the Pi) | prevents OOM-class failures on big `::::` inputs; no speed change (correctness/safety win) |
+| **Pipe buffer auto-sized to `--block`** | ✅ **implemented** (`gnp_pipe_open_sized` clamps to `[64 KiB, /proc/sys/fs/pipe-max-size]` on Linux; OS default elsewhere) | fewer capture `read()` syscalls on `--block 8–16M` workloads; est. **10–20% on A5/B1-class** |
+| **Zero-copy ordered commit (`splice`/`sendfile`)** | ✅ **implemented** (Linux `splice()` file→pipe in `gnp_fd_copy_to` with seamless `EINVAL`/`ENOSYS` fallback) | measured commit path is only ~5–10% of A3-class today → **5–15% on big-output `-k` pipelines** (honest rating after the 54 ms/32 MiB measurement) |
+| **`MADV_DONTNEED` walk on the mmap input** | ✅ **implemented** (`gnp_pipe_reader_release_chunk` releases strictly interior pages on chunk completion/EPIPE/finalize) | prevents OOM-class failures on big `::::` inputs; no speed change (correctness/safety win) |
 | **Docs: `/tmp` (tmpfs) for inputs** | Pi `/tmp` = 8 GiB tmpfs; SD-cold reads are 10–100× slower | user-side 10× on cold `::::` |
 | **Verification** | A5/B1 re-runs at `--block` ∈ {4K,16M,64M} with `strace`-counted syscalls; 4 GiB `::::` input stress under `ulimit -v` | gate: A5 ≥ 1.8 GiB/s target on rpi5; zero RSS growth on the 4 GiB input |
 
@@ -149,8 +149,8 @@ The single biggest *perceived* win on weak devices: on the Pi, `--worker` turns 
 
 | Item | Detail | Expected gain |
 |---|---|---|
-| **Size-balanced batch partitioning** | Replace even round-robin with prefix-sum bin packing when item byte sizes vary > 4× (FASTQ/BAM records do) → tail latency = min-max instead of mean-max | est. **1.3–2× on B1-class** (variable-length records); zero cost for uniform items (fast path kept) |
-| **Advisory, not magic** | If the template starts with an interpreter (`python3|node|ruby|perl`) and N items > 20 and no `--worker` given, print one stderr line: `tip: --worker would amortize ~164 ms startup ×300 here (≈48x on this host)`. Measured per-host, never changes behavior | converts A6-class users to the 47.8× path without any learning |
+| **Size-balanced batch partitioning** | ✅ **implemented** (deterministic LPT descending bin-packing when single-source item lengths skew > 4× and `max_len > 64`; O(N) round-robin fast path retained) | est. **1.3–2× on B1-class** (variable-length records); zero cost for uniform items (fast path kept) |
+| **Advisory, not magic** | ✅ **implemented** (single stderr tip when > 20 per-item `python`/`node`/`ruby`/`perl`/`Rscript`/`julia` runs omit `--worker`; silence via `GNEWP_NO_TIPS=1`) | converts A6-class users to the 47.8× path without any learning |
 | **Worker pre-warm** | Spawn the pool *before* the first batch feeds (overlap interpreter startup with input scanning) | removes 1×164 ms off B2-class critical path |
 | **`--worker` + `-k` semantics doc** | Ordered output across a persistent pool (document batch-granularity ordering) | correctness story for the 47.8× path |
 | **Verification** | B1/B2 re-runs + new suite cases: size-spike input asserts balanced tails; advisory appears exactly once; pre-warm shaves measured cold gap | gate: B2 cold gap −164 ms on rpi5 |
@@ -161,7 +161,7 @@ The RPi 5's A76 is 128-bit NEON only, but the *code* should ride future ARM auto
 | Item | Detail | Expected gain |
 |---|---|---|
 | **Runtime SVE dispatch in RCRE HAL** | `getauxval(AT_HWCAP) & HWCAP_SVE` + `sve_vl()` at init; SVE variants of the two hot kernels (`find_byte`/`find_all` used by recend/colsep/FASTQ cut search); 128-bit NEON remains the aarch64 baseline | **no RPi5 change** (verified NEON path) but auto **2–4× on Graviton3/Neoverse-V / A710** cloud ARM — same binary |
-| **`--probe` diagnostic** | one-shot: print HAL path, vector width, topology (logical/perf/eff/quota), pipe buffer, epoll/kqueue, sanitizers — for support & CI logs | turns “why is my ARM box slow” into one command |
+| **`--probe` diagnostic** | ✅ **implemented** (prints gnewp/RCRE version, ABI, CPU brand, SIMD HAL, topology/steering, L1d/L2/L3/cache-line, RAM, reactor, pipe buffer, sanitizers) | turns “why is my ARM box slow” into one command |
 | **A76 NEON kernel study** | Micro-bench `gnp_find_record_cut` at 64B–16 MiB on rpi5 vs M5; test 2×128 (32 B/iter) unrolling of the widening scan | est. 1.1–1.3× on cut search if latency-bound; if not, documented as “already optimal on A76” (a fine result for the report) |
 | **Verification** | `--probe` golden-output test; SVE path exercised under QEMU/s390x-SVE CI or Graviton; NEON micro-bench table into `docs/benchmarks.md` |
 
@@ -173,7 +173,7 @@ The plan's force multiplier: stop re-discovering device bugs manually.
 | **Self-hosted `rpi5` runner in `ci.yml`** | You already maintain rpi5ai. Add a job (or `ssh`-driven step) that runs `make all && make test && make test-sanitizers(CC=gcc) && make fuzz` on the Pi nightly/PR — the exact battery that took this session, automated |
 | **`raspberry-pi-os` smoke tier** | QEMU `aarch64` GitHub runner for a fast *parity* job (unit suites + `--probe`), full suites on the real self-hosted Pi |
 | **RPi4 + Jetson matrix rows** | RPi4 validates the big.LITTLE affinity (Phase 1); Jetson AGX validates the *real* NVML path (no mock) — both as self-hosted labels, same job template |
-| **`musl` static build target** | `make static` (musl-gcc / zig cc) → single-file `gnewp` for any aarch64 box (RPi OS versions, Yocto, Jetson, no-glibc containers); add to release artifacts |
+| **`musl` static build target** | ✅ **`make static` added** (Linux `-static` build to `bin/gnewp-static`; macOS cleanly skips with message). Still open: musl/zig CI release artifacts |
 | **Release note per device class** | `docs/devices.md` + README badge: “verified: macOS arm64 · Linux aarch64 (RPi5) · Linux x86_64 · (RPi4, Jetson, Graviton as landed)” |
 
 ---

@@ -39,6 +39,7 @@ RCRE_NODISCARD static inline bool gnp_fd_valid(GNP_Fd fd) {
 
 void gnp_fd_close(GNP_Fd* fd);
 RCRE_NODISCARD int gnp_pipe_open(GNP_Fd* out_read, GNP_Fd* out_write, bool nonblock_read, bool nonblock_write);
+RCRE_NODISCARD int gnp_pipe_open_sized(GNP_Fd* out_read, GNP_Fd* out_write, bool nonblock_read, bool nonblock_write, size_t hint_bytes);
 RCRE_NODISCARD int gnp_fd_set_nonblock(GNP_Fd fd);
 RCRE_NODISCARD int gnp_fd_unread_bytes(GNP_Fd fd, size_t* out_bytes);
 RCRE_NODISCARD int gnp_temp_spill_open(GNP_Fd* out_fd);
@@ -220,6 +221,7 @@ RCRE_NODISCARD GNP_PipeReader* gnp_pipe_reader_open(int stdin_fd,
 /* Reads next record-aligned chunk. Caller owns buffer until next next_chunk call. */
 int gnp_pipe_reader_next(GNP_PipeReader* pr, GNP_PipeChunk* out_chunk);
 bool gnp_pipe_reader_is_zero_copy(const GNP_PipeReader* pr);
+void gnp_pipe_reader_release_chunk(GNP_PipeReader* pr, const uint8_t* data, size_t len);
 void gnp_pipe_reader_close(GNP_PipeReader* pr);
 
 /* Pure buffer boundary finder (exposed for unit & fuzz testing) */
@@ -296,12 +298,14 @@ RCRE_NODISCARD int gnp_cli_parse(int argc,
                                  bool* out_help_or_version);
 
 void gnp_cli_print_help(const char* prog);
+void gnp_cli_print_probe(void);
 
 /* ========================================================================= */
 /* Single-Threaded Event Reactor & Orchestrator                              */
 /* ========================================================================= */
 
 uint64_t gnp_host_physical_ram_bytes(void);
+bool     gnp_host_core_groups(uint32_t* out_perf_cnt, uint32_t* out_eff_cnt);
 void     gnp_audit_compute(GNP_ResourceAudit* audit);
 void     gnp_audit_print_report(const GNP_ResourceAudit* audit, GNP_AuditFormat fmt, void* file_ptr);
 

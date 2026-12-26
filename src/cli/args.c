@@ -151,6 +151,100 @@ static int load_items_from_file(const char* filepath,
     return load_items_from_buffer(data, len, null_delim, arena, dst_src);
 }
 
+static void format_bytes_probe(uint64_t bytes, char* buf, size_t cap) {
+    if (bytes == 0) {
+        (void)snprintf(buf, cap, "unknown");
+        return;
+    }
+    if (bytes >= 1024ULL * 1024ULL * 1024ULL && (bytes % (1024ULL * 1024ULL * 1024ULL)) == 0) {
+        (void)snprintf(buf, cap, "%llu GiB", (unsigned long long)(bytes / (1024ULL * 1024ULL * 1024ULL)));
+    } else if (bytes >= 1024ULL * 1024ULL) {
+        (void)snprintf(buf, cap, "%.1f MiB", (double)bytes / (1024.0 * 1024.0));
+    } else if (bytes >= 1024ULL) {
+        (void)snprintf(buf, cap, "%.1f KiB", (double)bytes / 1024.0);
+    } else {
+        (void)snprintf(buf, cap, "%llu B", (unsigned long long)bytes);
+    }
+}
+
+void gnp_cli_print_probe(void) {
+    RCRE_CpuTopology topo = rcre_cpu_get_topology();
+    uint32_t grp_perf = 0, grp_eff = 0;
+    bool hetero = gnp_host_core_groups(&grp_perf, &grp_eff);
+
+    char ram_buf[64], l1_buf[32], l2_buf[32], l3_buf[32];
+    format_bytes_probe(gnp_host_physical_ram_bytes(), ram_buf, sizeof(ram_buf));
+    format_bytes_probe((uint64_t)topo.l1d_bytes, l1_buf, sizeof(l1_buf));
+    format_bytes_probe((uint64_t)topo.l2_bytes,  l2_buf, sizeof(l2_buf));
+    format_bytes_probe((uint64_t)topo.l3_bytes,  l3_buf, sizeof(l3_buf));
+
+#if defined(__APPLE__)
+    const char* steering = hetero ? "Mach QoS (P/E cores)" : "homogeneous";
+#elif defined(__linux__)
+    const char* steering = hetero ? "big.LITTLE sched_setaffinity" : "homogeneous (no-op)";
+#else
+    const char* steering = "unsupported";
+#endif
+
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
+    const char* reactor = "kqueue";
+#elif defined(__linux__)
+    const char* reactor = "epoll";
+#else
+    const char* reactor = "unknown";
+#endif
+
+    char pipe_buf[64];
+#if defined(__linux__) && defined(F_SETPIPE_SZ)
+    unsigned long long pipe_max = 1048576ULL;
+    FILE* pfp = fopen("/proc/sys/fs/pipe-max-size", "r");
+    if (pfp) {
+        unsigned long long v = 0;
+        if (fscanf(pfp, "%llu", &v) == 1 && v > 0) pipe_max = v;
+        fclose(pfp);
+    }
+    (void)snprintf(pipe_buf, sizeof(pipe_buf), "F_SETPIPE_SZ (max %llu B)", pipe_max);
+#else
+    (void)snprintf(pipe_buf, sizeof(pipe_buf), "OS default");
+#endif
+
+    bool has_asan = false;
+    bool has_ubsan = false;
+#if defined(__SANITIZE_ADDRESS__)
+    has_asan = true;
+#elif defined(__has_feature)
+  #if __has_feature(address_sanitizer)
+    has_asan = true;
+  #endif
+#endif
+#if defined(__SANITIZE_UNDEFINED__)
+    has_ubsan = true;
+#elif defined(__has_feature)
+  #if __has_feature(undefined_behavior_sanitizer)
+    has_ubsan = true;
+  #endif
+#endif
+    const char* sanitizers = (has_asan && has_ubsan) ? "ASan + UBSan"
+                           : has_asan                ? "ASan"
+                           : has_ubsan               ? "UBSan"
+                                                     : "none";
+
+    printf("gnewp %s | RCRE %d.%d.%d | ABI 0x%06X\n",
+           GNEWP_VERSION_STR,
+           RCRE_VERSION_MAJOR, RCRE_VERSION_MINOR, RCRE_VERSION_PATCH,
+           (unsigned)RCRE_ABI_VERSION);
+    printf("CPU:         %s\n", rcre_cpu_get_brand());
+    printf("SIMD HAL:    %s\n", rcre_hal.backend_name);
+    printf("Topology:    %u logical (P: %u, E: %u, Quota: %u) | Steering: %s\n",
+           topo.logical_cores, grp_perf, grp_eff, topo.effective_quota_cores, steering);
+    printf("Caches:      L1d %s | L2 %s | L3 %s | cache_line %u B\n",
+           l1_buf, l2_buf, l3_buf, topo.cache_line_bytes);
+    printf("Memory:      %s physical RAM\n", ram_buf);
+    printf("Reactor:     %s\n", reactor);
+    printf("Pipe Buffer: %s\n", pipe_buf);
+    printf("Sanitizers:  %s\n", sanitizers);
+}
+
 void gnp_cli_print_help(const char* prog) {
     RCRE_CpuTopology topo = rcre_cpu_get_topology();
     printf("GNew Parallel (gnewp) v%s — Modern C23 + RCRE Topology & SIMD Task Engine\n", GNEWP_VERSION_STR);
@@ -163,7 +257,7 @@ void gnp_cli_print_help(const char* prog) {
     printf("  cat data.fastq | %s --pipe --fastq --block 16M [command]\n\n", prog);
     printf("Core Options:\n");
     printf("  -j, --jobs <N>           Concurrent job slots (0 = auto from quota/tier)\n");
-    printf("  --cores <perf|eff|all>   macOS P/E QoS steering (no-op on Linux; auto -j honors cgroups/SLURM)\n");
+    printf("  --cores <perf|eff|all>   macOS P/E QoS / Linux big.LITTLE affinity (auto -j honors cgroups/SLURM)\n");
     printf("  -k, --keep-order         Preserve strict input sequence order on stdout\n");
     printf("  -u, --ungroup            Emit each job's output as soon as it finishes\n");
     printf("                           (overrides -k if both given; gnewp-specific, not GNU)\n");
@@ -187,6 +281,7 @@ void gnp_cli_print_help(const char* prog) {
     printf("  --shell                  Force /bin/sh -c even when command has no metacharacters\n");
     printf("  --dry-run                Print expanded commands without spawning processes\n");
     printf("  --bar, --eta             Display live progress on stderr\n");
+    printf("  --probe                  Print HAL, SIMD, topology, cache, reactor, and pipe diagnostics\n");
     printf("  -h, --help / --version   Show help or version information\n");
 }
 
@@ -227,6 +322,11 @@ int gnp_cli_parse(int argc,
         }
         if (strcmp(a, "-h") == 0 || strcmp(a, "--help") == 0) {
             gnp_cli_print_help(argv[0]);
+            *out_help_or_version = true;
+            return 0;
+        }
+        if (strcmp(a, "--probe") == 0) {
+            gnp_cli_print_probe();
             *out_help_or_version = true;
             return 0;
         }

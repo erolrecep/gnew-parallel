@@ -6,9 +6,11 @@
 #include "gnewp.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 void gnp_fd_close(GNP_Fd* fd) {
@@ -52,7 +54,29 @@ static int fd_set_cloexec(int raw) {
     return fcntl(raw, F_SETFD, flags | FD_CLOEXEC);
 }
 
+#if defined(__linux__) && defined(F_SETPIPE_SZ)
+static size_t linux_pipe_max_size(void) {
+    static size_t cached = 0;
+    if (cached > 0) return cached;
+    size_t max_sz = 1024ULL * 1024ULL;
+    FILE* fp = fopen("/proc/sys/fs/pipe-max-size", "r");
+    if (fp) {
+        unsigned long long v = 0;
+        if (fscanf(fp, "%llu", &v) == 1 && v >= 65536ULL) {
+            max_sz = (size_t)v;
+        }
+        fclose(fp);
+    }
+    cached = max_sz;
+    return cached;
+}
+#endif
+
 int gnp_pipe_open(GNP_Fd* out_read, GNP_Fd* out_write, bool nonblock_read, bool nonblock_write) {
+    return gnp_pipe_open_sized(out_read, out_write, nonblock_read, nonblock_write, 1024ULL * 1024ULL);
+}
+
+int gnp_pipe_open_sized(GNP_Fd* out_read, GNP_Fd* out_write, bool nonblock_read, bool nonblock_write, size_t hint_bytes) {
     if (!out_read || !out_write) return -1;
     *out_read  = GNP_FD_INVALID;
     *out_write = GNP_FD_INVALID;
@@ -63,6 +87,7 @@ int gnp_pipe_open(GNP_Fd* out_read, GNP_Fd* out_write, bool nonblock_read, bool 
         return -1;
     }
 #else
+    (void)hint_bytes;
     if (pipe(fds) != 0) {
         return -1;
     }
@@ -87,9 +112,15 @@ int gnp_pipe_open(GNP_Fd* out_read, GNP_Fd* out_write, bool nonblock_read, bool 
         return -1;
     }
 
-    /* Hint larger pipe buffer on Linux for --pipe throughput */
+    /* Hint pipe buffer sized to --block (clamped to [64 KiB, pipe-max-size]) on Linux */
 #if defined(__linux__) && defined(F_SETPIPE_SZ)
-    (void)fcntl(w.raw, F_SETPIPE_SZ, 1024 * 1024);
+    {
+        size_t pipe_max = linux_pipe_max_size();
+        size_t sz = hint_bytes;
+        if (sz < 65536ULL) sz = 65536ULL;
+        if (sz > pipe_max) sz = pipe_max;
+        (void)fcntl(w.raw, F_SETPIPE_SZ, (int)sz);
+    }
 #endif
 
     *out_read  = r;
@@ -150,6 +181,30 @@ int gnp_fd_write_all(int raw_fd, const uint8_t* buf, size_t len) {
 int gnp_fd_copy_to(GNP_Fd src_fd, int dst_raw_fd, uint8_t* scratch, size_t scratch_cap) {
     if (!gnp_fd_valid(src_fd) || !scratch || scratch_cap == 0) return -1;
     if (lseek(src_fd.raw, 0, SEEK_SET) < 0) return -1;
+
+#if defined(__linux__)
+    struct stat dst_st;
+    if (fstat(dst_raw_fd, &dst_st) == 0 && S_ISFIFO(dst_st.st_mode)) {
+        loff_t off = 0;
+        bool tried_any = false;
+        while (true) {
+            ssize_t s = splice(src_fd.raw, &off, dst_raw_fd, nullptr, 1024ULL * 1024ULL, SPLICE_F_MOVE);
+            if (s > 0) {
+                tried_any = true;
+                continue;
+            }
+            if (s == 0) {
+                return 0;
+            }
+            if (errno == EINTR) continue;
+            if (!tried_any && (errno == EINVAL || errno == ENOSYS)) {
+                break; /* Seamless fallback to userspace read/write loop */
+            }
+            return -1;
+        }
+        if (lseek(src_fd.raw, 0, SEEK_SET) < 0) return -1;
+    }
+#endif
 
     while (true) {
         ssize_t r = read(src_fd.raw, scratch, scratch_cap);

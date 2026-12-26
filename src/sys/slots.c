@@ -104,6 +104,15 @@ void gnp_int_drain_capture_pipe(EngineState* st, JobSlot* slot, bool is_stderr) 
 /* Worker Two-Phase Stdin Handshake                                          */
 /* ========================================================================= */
 
+static void release_slot_mmap_chunk(EngineState* st, JobSlot* slot) {
+    if (st->cfg->pipe_mode && st->pipe_reader &&
+        gnp_pipe_reader_is_zero_copy(st->pipe_reader) &&
+        !slot->in_chunk_released && slot->in_ptr && slot->in_len > 0) {
+        gnp_pipe_reader_release_chunk(st->pipe_reader, slot->in_ptr, slot->in_len);
+        slot->in_chunk_released = true;
+    }
+}
+
 void gnp_int_pump_slot_stdin(EngineState* st, uint32_t slot_idx) {
     JobSlot* slot = &st->slots[slot_idx];
     if (!gnp_fd_valid(slot->in_w)) return;
@@ -132,6 +141,7 @@ void gnp_int_pump_slot_stdin(EngineState* st, uint32_t slot_idx) {
             slot->in_delivery_partial = true;
             slot->in_watching         = false;
             gnp_fd_close(&slot->in_w);
+            release_slot_mmap_chunk(st, slot);
             return;
         } else {
             break;
@@ -141,6 +151,7 @@ void gnp_int_pump_slot_stdin(EngineState* st, uint32_t slot_idx) {
     if (slot->in_written >= slot->in_len) {
         slot->in_watching = false;
         gnp_fd_close(&slot->in_w);
+        release_slot_mmap_chunk(st, slot);
     } else if (slot->in_watching) {
         /* Reached Phase 1 head_len boundary; pause write readiness until child drains head */
         gnp_int_reactor_unwatch_fd(st, slot->in_w.raw, true);
@@ -348,6 +359,7 @@ void gnp_int_try_finalize_slot(EngineState* st, uint32_t slot_idx) {
     gnp_fd_close(&slot->in_r_probe);
     gnp_fd_close(&slot->out_r);
     gnp_fd_close(&slot->err_r);
+    release_slot_mmap_chunk(st, slot);
 
     if (st->cfg->worker_mode && !st->cfg->dry_run && slot->worker_items_assigned > 0) {
         if (slot->in_delivery_partial || slot->in_written < slot->in_len || leftover_stdin > 0) {

@@ -294,6 +294,33 @@ bool gnp_pipe_reader_is_zero_copy(const GNP_PipeReader* pr) {
     return pr != nullptr && pr->is_mmap;
 }
 
+void gnp_pipe_reader_release_chunk(GNP_PipeReader* pr, const uint8_t* data, size_t len) {
+    if (!pr || !pr->is_mmap || !pr->mmap_base || !data || len == 0) {
+        return;
+    }
+    if (data < pr->mmap_base) {
+        return;
+    }
+    size_t off = (size_t)(data - pr->mmap_base);
+    if (off > pr->mmap_size || len > pr->mmap_size - off) {
+        return;
+    }
+#if defined(MADV_DONTNEED)
+    long raw_page = sysconf(_SC_PAGESIZE);
+    size_t page = (raw_page > 0) ? (size_t)raw_page : 4096ULL;
+    uintptr_t raw_start     = (uintptr_t)data;
+    uintptr_t raw_end       = raw_start + len;
+    uintptr_t aligned_start = (raw_start + page - 1) & ~(uintptr_t)(page - 1);
+    uintptr_t aligned_end   = raw_end & ~(uintptr_t)(page - 1);
+    /* Strictly interior pages only so boundary pages shared with adjacent chunks stay hot */
+    if (aligned_end > aligned_start) {
+        (void)madvise((void*)aligned_start, (size_t)(aligned_end - aligned_start), MADV_DONTNEED);
+    }
+#else
+    (void)off;
+#endif
+}
+
 void gnp_pipe_reader_close(GNP_PipeReader* pr) {
     if (!pr) return;
     if (pr->is_mmap && pr->mmap_base) {

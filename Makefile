@@ -30,13 +30,22 @@ BIN       = bin/gnewp
 HDRS      = include/gnewp.h include/rcre.h src/sys/engine_int.h tests/test_framework.h tests/runutil.h
 
 .DEFAULT_GOAL := help
-.PHONY: help prep all sync-rcre test test-extra test-sanitizers fuzz bench clean
+.PHONY: help prep all static sync-rcre test test-extra test-sanitizers fuzz bench clean
 
 prep:
 	@chmod +x scripts/prep.sh 2>/dev/null || true
 	@bash scripts/prep.sh
 
 all: $(BIN)
+
+static: $(CORE_SRCS) src/main.c $(HDRS)
+	@mkdir -p bin
+ifeq ($(UNAME_S),Linux)
+	$(CC) $(CFLAGS) -static $(CORE_SRCS) src/main.c $(LDFLAGS) -o bin/gnewp-static
+	@echo "✅ Built static bin/gnewp-static"
+else
+	@echo "ℹ️  make static: macOS does not support statically linked libc binaries (skipping)"
+endif
 
 sync-rcre:
 	@cp ../rcre/dist/rcre_core.h include/rcre.h
@@ -95,6 +104,7 @@ help:
 	@echo "=================================================================="
 	@echo "  make prep             Detect OS/Arch/Bitness and prepare build environment"
 	@echo "  make all              Build optimized bin/gnewp binary"
+	@echo "  make static           Build static bin/gnewp-static binary (Linux)"
 	@echo "  make sync-rcre        Sync amalgamated include/rcre.h from ../rcre/dist/rcre_core.h"
 	@echo "  make test             Run unit & end-to-end integration tests"
 	@echo "  make test-extra       Run the extended edge-case suite only"

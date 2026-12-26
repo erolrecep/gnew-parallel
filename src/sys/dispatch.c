@@ -128,7 +128,8 @@ int gnp_int_launch_on_slot(EngineState* st,
 
     bool has_stdin_payload = (pipe_data != nullptr && pipe_len > 0) || st->cfg->pipe_mode || (worker_items > 0);
     if (has_stdin_payload) {
-        if (gnp_pipe_open(&in_r, &in_w, false, true) != 0) {
+        size_t pipe_hint = st->cfg->pipe_mode ? st->cfg->block_bytes : (1024ULL * 1024ULL);
+        if (gnp_pipe_open_sized(&in_r, &in_w, false, true, pipe_hint) != 0) {
             gnp_fd_close(&out_r); gnp_fd_close(&out_w);
             gnp_fd_close(&err_r); gnp_fd_close(&err_w);
             rcre_arena_temp_end(tmp);
@@ -188,6 +189,7 @@ int gnp_int_launch_on_slot(EngineState* st,
     slot->worker_items_assigned = worker_items;
     slot->in_watching           = false;
     slot->in_delivery_partial   = false;
+    slot->in_chunk_released     = false;
     gnp_int_cap_reset(&slot->out_cap);
     gnp_int_cap_reset(&slot->err_cap);
 
@@ -421,6 +423,21 @@ void gnp_int_dispatch_available_slots(EngineState* st) {
 /* Persistent --worker Stream Batch Partitioner                              */
 /* ========================================================================= */
 
+typedef struct {
+    size_t idx;
+    size_t len;
+} WorkerLptEntry;
+
+static int worker_lpt_cmp_desc(const void* a, const void* b) {
+    const WorkerLptEntry* ea = (const WorkerLptEntry*)a;
+    const WorkerLptEntry* eb = (const WorkerLptEntry*)b;
+    if (ea->len > eb->len) return -1;
+    if (ea->len < eb->len) return 1;
+    if (ea->idx < eb->idx) return -1;
+    if (ea->idx > eb->idx) return 1;
+    return 0;
+}
+
 int gnp_int_prepare_persistent_workers(EngineState* st) {
     size_t workers = st->num_slots;
     if (st->total_arg_jobs > 0 && st->total_arg_jobs < workers) {
@@ -443,24 +460,66 @@ int gnp_int_prepare_persistent_workers(EngineState* st) {
         counts[w]     = 0;
     }
 
-    size_t rr = 0;
-    while (true) {
-        RCRE_ArenaTemp arg_tmp = rcre_arena_temp_begin(st->scratch_arena);
-        const RCRE_Slice* tuple = nullptr;
-        size_t nargs = 0;
-        if (!gnp_int_fetch_next_arg_tuple(st, st->scratch_arena, &tuple, &nargs)) {
+    bool used_lpt = false;
+    if (st->cfg->num_sources == 1 && st->cfg->colsep.len == 0 &&
+        st->cfg->sources[0].count > 1 && workers > 1) {
+        const RCRE_Slice* items = st->cfg->sources[0].items;
+        size_t n = st->cfg->sources[0].count;
+        size_t min_len = items[0].len;
+        size_t max_len = items[0].len;
+        for (size_t i = 1; i < n; ++i) {
+            if (items[i].len < min_len) min_len = items[i].len;
+            if (items[i].len > max_len) max_len = items[i].len;
+        }
+        if (max_len > 64 && max_len > (min_len > 0 ? min_len : 1) * 4) {
+            WorkerLptEntry* entries = (WorkerLptEntry*)malloc(n * sizeof(WorkerLptEntry));
+            if (entries) {
+                for (size_t i = 0; i < n; ++i) {
+                    entries[i].idx = i;
+                    entries[i].len = items[i].len;
+                }
+                qsort(entries, n, sizeof(WorkerLptEntry), worker_lpt_cmp_desc);
+                for (size_t k = 0; k < n; ++k) {
+                    size_t best_w = 0;
+                    size_t best_load = feeds[0].len;
+                    for (size_t w = 1; w < workers; ++w) {
+                        if (feeds[w].len < best_load) {
+                            best_load = feeds[w].len;
+                            best_w = w;
+                        }
+                    }
+                    last_start[best_w] = feeds[best_w].len;
+                    (void)rcre_sb_append_slice(&feeds[best_w], items[entries[k].idx]);
+                    (void)rcre_sb_append_byte(&feeds[best_w], '\n');
+                    counts[best_w]++;
+                }
+                free(entries);
+                st->inputs_exhausted = true;
+                used_lpt = true;
+            }
+        }
+    }
+
+    if (!used_lpt) {
+        size_t rr = 0;
+        while (true) {
+            RCRE_ArenaTemp arg_tmp = rcre_arena_temp_begin(st->scratch_arena);
+            const RCRE_Slice* tuple = nullptr;
+            size_t nargs = 0;
+            if (!gnp_int_fetch_next_arg_tuple(st, st->scratch_arena, &tuple, &nargs)) {
+                rcre_arena_temp_end(arg_tmp);
+                break;
+            }
+            last_start[rr] = feeds[rr].len;
+            for (size_t a = 0; a < nargs; ++a) {
+                if (a > 0) (void)rcre_sb_append_byte(&feeds[rr], '\t');
+                (void)rcre_sb_append_slice(&feeds[rr], tuple[a]);
+            }
+            (void)rcre_sb_append_byte(&feeds[rr], '\n');
+            counts[rr]++;
+            rr = (rr + 1) % workers;
             rcre_arena_temp_end(arg_tmp);
-            break;
         }
-        last_start[rr] = feeds[rr].len;
-        for (size_t a = 0; a < nargs; ++a) {
-            if (a > 0) (void)rcre_sb_append_byte(&feeds[rr], '\t');
-            (void)rcre_sb_append_slice(&feeds[rr], tuple[a]);
-        }
-        (void)rcre_sb_append_byte(&feeds[rr], '\n');
-        counts[rr]++;
-        rr = (rr + 1) % workers;
-        rcre_arena_temp_end(arg_tmp);
     }
 
     size_t nbatches = 0;

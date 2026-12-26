@@ -20,7 +20,7 @@
 1. **Shell-Bypass Direct Execution (`posix_spawnp`):** Commands free of shell metacharacters and shell-only builtins bypass `/bin/sh -c` completely, constructing `argv[]` inside per-dispatch `RCRE_ArenaTemp` scratchpads with O(1) rewind and zero heap fragmentation.
 2. **ARM NEON & x86 AVX2 SIMD `--pipe` Splitter:** Uses `rcre_hal.find_byte` vector micro-kernels plus zero-copy `mmap` on seekable inputs to split multi-gigabyte line, FASTA (`\n>`), and atomic 4-line FASTQ streams at **2.12–3.24 GiB/s**.
 3. **Apple Silicon & HPC Topology Sympathy:**
-   * `--cores=perf|eff|all` steers jobs onto Apple Silicon Performance (P) or Efficiency (E) cores via Mach QoS (`<pthread/qos.h>` / `<pthread/spawn.h>`; safe no-op on Linux).
+   * `--cores=perf|eff|all` steers jobs onto Apple Silicon Performance (P) or Efficiency (E) cores via Mach QoS (`<pthread/qos.h>` / `<pthread/spawn.h>`) and onto big.LITTLE core tiers on Linux via `sched_setaffinity` (soft no-op on homogeneous CPUs).
    * On Linux, automatically honors `cgroups v2` (`cpu.max`) and `SLURM_CPUS_ON_NODE` CPU quotas.
    * Monitors macOS Unified Memory (`kern.memorystatus_vm_pressure_level`) and Linux PSI (`/proc/pressure/memory`) to pause new spawns before triggering swap-death or OOM kills.
 4. **Dynamic NVML GPU VRAM-Gated Scheduling & Loss-Proof `--worker` Pools:**
@@ -55,7 +55,7 @@
 | **Execution & Order** | `-j` / `--jobs`, `-k` / `--keep-order`, `-u` / `--ungroup` (`gnewp` unordered stream), `--shell`, `--dry-run` | `--tag` / `--tagstring`, `-X` / `-m` / `--xargs`, `-N`, `--delay`, `--timeout` |
 | **Streaming & Pools** | `--pipe`, `--pipepart`, `--block`, `--recend`, `--fasta`, `--fastq`, `--worker` | `--cat`, `--fifo`, `--tmux`, `--semaphore` (`sem`) |
 | **Fault Tolerance** | `--joblog`, `--resume`, `--resume-failed`, `--retries`, `--halt never\|<soon\|now>,fail=1` | `-S` / `--sshlogin` remote SSH multiplexing (use Slurm `srun` + `gnewp`), `--env` |
-| **Hardware & Trace** | `--cores=perf\|eff\|all`, `--use-cpus`, `--gpus[=N]`, `--vram-per-job`, `--no-mem-guard`, `--profile`, `--audit[=table\|json\|csv]`, `--bar`/`--eta` | `--memfree` static threshold (replaced by OS pressure guard) |
+| **Hardware & Trace** | `--cores=perf\|eff\|all`, `--use-cpus`, `--gpus[=N]`, `--vram-per-job`, `--no-mem-guard`, `--probe`, `--profile`, `--audit[=table\|json\|csv]`, `--bar`/`--eta` | `--memfree` static threshold (replaced by OS pressure guard) |
 
 **Operational Contracts:**
 - **`--worker` EOF, GPU & Batch Contract:** Children launched under `--worker` receive newline-delimited items (tab-joined when multiple sources/columns are active) on `stdin` and **must read until `EOF`**; early exits with unread items fail loudly. `--worker` honors `--gpus` / `--vram-per-job` reservations, logs `--joblog` / `--resume` per worker batch (keep `-j` identical when resuming), and skips `--retries` (emitting a `stderr` warning).

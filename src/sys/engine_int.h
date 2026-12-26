@@ -86,6 +86,7 @@ typedef struct {
     bool           in_tail_unlocked;
     bool           in_watching;
     bool           in_delivery_partial;
+    bool           in_chunk_released;
 
     /* Output capture pipes */
     GNP_Fd      out_r;

@@ -20,6 +20,7 @@
 #include "gnewp.h"
 #include "test_framework.h"
 #include "runutil.h"
+#include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/stat.h>
@@ -1130,6 +1131,221 @@ static void test_audit_engine_matrix(void) {
 }
 
 /* ========================================================================= */
+/* 14. Roadmap Features: --probe, LPT worker balance, tips, sized pipe, copy */
+/* ========================================================================= */
+
+static void test_roadmap_features(void) {
+    char cmd[1024];
+    int status = 0;
+    char* out = nullptr;
+
+    /* 1. --probe output */
+    snprintf(cmd, sizeof(cmd), "%s --probe", GNEWP_BIN_PATH);
+    out = run_cmd_capture(cmd, &status);
+    ASSERT_NOT_NULL(out);
+    ASSERT_INT_EQ(0, run_status_code(status));
+    ASSERT_TRUE(strstr(out, "RCRE 2.7.0") != NULL);
+    ASSERT_TRUE(strstr(out, "ABI") != NULL);
+    ASSERT_TRUE(strstr(out, "SIMD HAL:") != NULL);
+    ASSERT_TRUE(strstr(out, "Topology:") != NULL);
+    ASSERT_TRUE(strstr(out, "Caches:") != NULL);
+    ASSERT_TRUE(strstr(out, "Reactor:") != NULL);
+    free(out);
+
+    /* 2. Size-balanced --worker LPT partitioning (skewed even-indexed huge items) */
+    const char* lpt_in = "/tmp/gnewp_lpt_in.txt";
+    const char* lpt_py = "/tmp/gnewp_lpt_sum.py";
+    FILE* lf = fopen(lpt_in, "wb");
+    ASSERT_NOT_NULL(lf);
+    size_t expected_total_bytes = 0;
+    for (int i = 0; i < 20; ++i) {
+        if (i == 0 || i == 2) {
+            for (int k = 0; k < 2048; ++k) fputc('A' + (i % 2), lf);
+            fputc('\n', lf);
+            expected_total_bytes += 2049;
+        } else {
+            fprintf(lf, "x%02d\n", i);
+            expected_total_bytes += 4;
+        }
+    }
+    fclose(lf);
+
+    FILE* pf = fopen(lpt_py, "wb");
+    ASSERT_NOT_NULL(pf);
+    fprintf(pf, "#!/usr/bin/env python3\nimport sys\ndata = sys.stdin.buffer.read()\nprint(len(data))\n");
+    fclose(pf);
+    (void)chmod(lpt_py, 0755);
+
+    snprintf(cmd, sizeof(cmd), "%s -j 2 --worker '%s' :::: %s", GNEWP_BIN_PATH, lpt_py, lpt_in);
+    out = run_cmd_capture(cmd, &status);
+    ASSERT_NOT_NULL(out);
+    ASSERT_INT_EQ(0, run_status_code(status));
+    unsigned long long b0 = 0, b1 = 0;
+    ASSERT_INT_EQ(2, sscanf(out, "%llu\n%llu", &b0, &b1));
+    ASSERT_TRUE(b0 + b1 == (unsigned long long)expected_total_bytes);
+    ASSERT_TRUE(b0 >= 2048ULL && b1 >= 2048ULL);
+    free(out);
+    unlink(lpt_in);
+    unlink(lpt_py);
+
+    /* 3. Interpreter --worker advisory rules */
+    const char* items25 = "/tmp/gnewp_tip_25.txt";
+    const char* items10 = "/tmp/gnewp_tip_10.txt";
+    const char* errf    = "/tmp/gnewp_tip_err.txt";
+    const char* drain_py = "/tmp/gnewp_tip_drain.py";
+    FILE* f25 = fopen(items25, "wb");
+    ASSERT_NOT_NULL(f25);
+    for (int i = 0; i < 25; ++i) fprintf(f25, "%d\n", i);
+    fclose(f25);
+    FILE* f10 = fopen(items10, "wb");
+    ASSERT_NOT_NULL(f10);
+    for (int i = 0; i < 10; ++i) fprintf(f10, "%d\n", i);
+    fclose(f10);
+    FILE* dp = fopen(drain_py, "wb");
+    ASSERT_NOT_NULL(dp);
+    fprintf(dp, "#!/usr/bin/env python3\nimport sys\nsys.stdin.read()\n");
+    fclose(dp);
+    (void)chmod(drain_py, 0755);
+
+    /* 3a: 25 items -> exactly 1 tip */
+    snprintf(cmd, sizeof(cmd), "%s -j 2 python3 -c 'pass' {} :::: %s 2>%s", GNEWP_BIN_PATH, items25, errf);
+    out = run_cmd_capture(cmd, &status);
+    free(out);
+    ASSERT_INT_EQ(0, run_status_code(status));
+    snprintf(cmd, sizeof(cmd), "grep -c 'gnewp: tip:' %s || true", errf);
+    out = run_cmd_capture(cmd, &status);
+    ASSERT_NOT_NULL(out);
+    ASSERT_STR_EQ("1\n", out);
+    free(out);
+
+    /* 3b: 10 items -> 0 tips */
+    snprintf(cmd, sizeof(cmd), "%s -j 2 python3 -c 'pass' {} :::: %s 2>%s", GNEWP_BIN_PATH, items10, errf);
+    out = run_cmd_capture(cmd, &status);
+    free(out);
+    ASSERT_INT_EQ(0, run_status_code(status));
+    ASSERT_INT_EQ(0, file_contains(errf, "gnewp: tip:"));
+
+    /* 3c: 25 items with GNEWP_NO_TIPS=1 -> 0 tips */
+    snprintf(cmd, sizeof(cmd), "GNEWP_NO_TIPS=1 %s -j 2 python3 -c 'pass' {} :::: %s 2>%s", GNEWP_BIN_PATH, items25, errf);
+    out = run_cmd_capture(cmd, &status);
+    free(out);
+    ASSERT_INT_EQ(0, run_status_code(status));
+    ASSERT_INT_EQ(0, file_contains(errf, "gnewp: tip:"));
+
+    /* 3d: 25 items with --worker -> 0 tips */
+    snprintf(cmd, sizeof(cmd), "%s -j 2 --worker '%s' :::: %s 2>%s", GNEWP_BIN_PATH, drain_py, items25, errf);
+    out = run_cmd_capture(cmd, &status);
+    free(out);
+    ASSERT_INT_EQ(0, run_status_code(status));
+    ASSERT_INT_EQ(0, file_contains(errf, "gnewp: tip:"));
+
+    unlink(items25);
+    unlink(items10);
+    unlink(errf);
+    unlink(drain_py);
+
+    /* 4. gnp_pipe_open_sized + MADV_DONTNEED --pipe integrity test */
+    GNP_Fd sr = GNP_FD_INVALID, sw = GNP_FD_INVALID;
+    ASSERT_INT_EQ(0, gnp_pipe_open_sized(&sr, &sw, true, true, 256 * 1024));
+    const char ping[] = "sized-pipe-ok";
+    ASSERT_INT_EQ(0, gnp_fd_write_all(sw.raw, (const uint8_t*)ping, sizeof(ping) - 1));
+    char rbuf[32] = {0};
+    ssize_t rn = read(sr.raw, rbuf, sizeof(rbuf) - 1);
+    ASSERT_INT_EQ((int)(sizeof(ping) - 1), (int)rn);
+    ASSERT_STR_EQ(ping, rbuf);
+    gnp_fd_close(&sr);
+    gnp_fd_close(&sw);
+    ASSERT_TRUE(!gnp_fd_valid(sr) && !gnp_fd_valid(sw));
+
+    const char* pipe2m = "/tmp/gnewp_pipe_2m.txt";
+    FILE* p2f = fopen(pipe2m, "wb");
+    ASSERT_NOT_NULL(p2f);
+    const size_t expected_lines = 131072; /* 16 B * 131072 = 2 MiB */
+    for (size_t i = 0; i < expected_lines; ++i) {
+        fprintf(p2f, "line_%010zu\n", i);
+    }
+    fclose(p2f);
+
+    snprintf(cmd, sizeof(cmd), "%s -j 4 --pipe --block 256K wc -l < %s | awk '{s+=$1} END {print s+0}'",
+             GNEWP_BIN_PATH, pipe2m);
+    out = run_cmd_capture(cmd, &status);
+    ASSERT_NOT_NULL(out);
+    ASSERT_INT_EQ(0, run_status_code(status));
+    ASSERT_STR_EQ("131072\n", out);
+    free(out);
+    unlink(pipe2m);
+
+    /* 5. gnp_fd_copy_to spill -> file & spill -> pipe byte-exact verification */
+    const size_t spill_sz = 200 * 1024;
+    uint8_t* src_buf = (uint8_t*)malloc(spill_sz);
+    uint8_t* chk_buf = (uint8_t*)malloc(spill_sz);
+    uint8_t* scratch = (uint8_t*)malloc(65536);
+    ASSERT_NOT_NULL(src_buf);
+    ASSERT_NOT_NULL(chk_buf);
+    ASSERT_NOT_NULL(scratch);
+    for (size_t i = 0; i < spill_sz; ++i) {
+        src_buf[i] = (uint8_t)((i * 31U + 7U) & 0xFFU);
+    }
+
+    GNP_Fd spill = GNP_FD_INVALID;
+    ASSERT_INT_EQ(0, gnp_temp_spill_open(&spill));
+    ASSERT_INT_EQ(0, gnp_fd_write_all(spill.raw, src_buf, spill_sz));
+
+    /* 5a: spill -> regular file */
+    const char* dst_path = "/tmp/gnewp_spill_dst.bin";
+    int dst_fd = open(dst_path, O_CREAT | O_TRUNC | O_RDWR, 0600);
+    ASSERT_TRUE(dst_fd >= 0);
+    ASSERT_INT_EQ(0, gnp_fd_copy_to(spill, dst_fd, scratch, 65536));
+    ASSERT_TRUE(lseek(dst_fd, 0, SEEK_SET) == 0);
+    size_t got = 0;
+    while (got < spill_sz) {
+        ssize_t n = read(dst_fd, chk_buf + got, spill_sz - got);
+        if (n <= 0) break;
+        got += (size_t)n;
+    }
+    close(dst_fd);
+    unlink(dst_path);
+    ASSERT_INT_EQ((int)spill_sz, (int)got);
+    ASSERT_INT_EQ(0, memcmp(src_buf, chk_buf, spill_sz));
+
+    /* 5b: spill -> pipe (exercises Linux splice() path + generic FIFO copy) */
+    GNP_Fd pr = GNP_FD_INVALID, pw = GNP_FD_INVALID;
+    ASSERT_INT_EQ(0, gnp_pipe_open(&pr, &pw, false, false));
+    pid_t pid = fork();
+    ASSERT_TRUE(pid >= 0);
+    if (pid == 0) {
+        gnp_fd_close(&pr);
+        int crc = gnp_fd_copy_to(spill, pw.raw, scratch, 65536);
+        gnp_fd_close(&pw);
+        gnp_fd_close(&spill);
+        _exit(crc == 0 ? 0 : 1);
+    }
+    gnp_fd_close(&pw);
+    memset(chk_buf, 0, spill_sz);
+    got = 0;
+    while (got < spill_sz) {
+        ssize_t n = read(pr.raw, chk_buf + got, spill_sz - got);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (n == 0) break;
+        got += (size_t)n;
+    }
+    gnp_fd_close(&pr);
+    int wstatus = 0;
+    (void)waitpid(pid, &wstatus, 0);
+    ASSERT_TRUE(WIFEXITED(wstatus) && WEXITSTATUS(wstatus) == 0);
+    ASSERT_INT_EQ((int)spill_sz, (int)got);
+    ASSERT_INT_EQ(0, memcmp(src_buf, chk_buf, spill_sz));
+
+    gnp_fd_close(&spill);
+    free(src_buf);
+    free(chk_buf);
+    free(scratch);
+}
+
+/* ========================================================================= */
 
 int main(void) {
     rcre_hal_init();
@@ -1147,5 +1363,6 @@ int main(void) {
     TEST_RUN(test_signal_shutdown);
     TEST_RUN(test_gpu_mock_scheduling);
     TEST_RUN(test_audit_engine_matrix);
+    TEST_RUN(test_roadmap_features);
     return test_suite_report();
 }
