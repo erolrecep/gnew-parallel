@@ -8,6 +8,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export GNEWP_NO_TIPS=1
 GNEWP="./bin/gnewp"
+TRUE_BIN="$(command -v true)"
 
 if [[ ! -x "$GNEWP" ]]; then
     echo "error: $GNEWP not found — run 'make all' first" >&2
@@ -84,17 +85,17 @@ echo "PART A: APPLES-TO-APPLES ORCHESTRATION (Identical Child Process Count)"
 echo "----------------------------------------------------------------------"
 
 # A1. Cold 1-Job Startup & Peak RSS
-echo "[A1] Cold 1-Job Startup Latency & Peak Orchestrator RSS (/usr/bin/true ::: 1)"
-gnewp_cold_ms=$(bench_median_ms 5 "$GNEWP /usr/bin/true ::: 1 >/dev/null")
-gnewp_rss_kib=$(measure_peak_rss_kib "$GNEWP /usr/bin/true ::: 1")
+echo "[A1] Cold 1-Job Startup Latency & Peak Orchestrator RSS (${TRUE_BIN} ::: 1)"
+gnewp_cold_ms=$(bench_median_ms 5 "$GNEWP $TRUE_BIN ::: 1 >/dev/null")
+gnewp_rss_kib=$(measure_peak_rss_kib "$GNEWP $TRUE_BIN ::: 1")
 if [[ -n "$gnewp_rss_kib" ]]; then
     echo "  -> gnewp:        ${gnewp_cold_ms} ms | Peak RSS: ${gnewp_rss_kib} KiB"
 else
     echo "  -> gnewp:        ${gnewp_cold_ms} ms | Peak RSS: n/a (no /usr/bin/time)"
 fi
 if [[ "$HAS_GNU" -eq 1 ]]; then
-    gnu_cold_ms=$(bench_median_ms 5 "parallel --will-cite /usr/bin/true ::: 1 >/dev/null 2>&1")
-    gnu_rss_kib=$(measure_peak_rss_kib "parallel --will-cite /usr/bin/true ::: 1 2>/dev/null")
+    gnu_cold_ms=$(bench_median_ms 5 "parallel --will-cite $TRUE_BIN ::: 1 >/dev/null 2>&1")
+    gnu_rss_kib=$(measure_peak_rss_kib "parallel --will-cite $TRUE_BIN ::: 1 2>/dev/null")
     leaner=""
     if [[ -n "$gnu_rss_kib" && -n "$gnewp_rss_kib" ]]; then
         leaner=" ($(speedup_str "$gnu_rss_kib" "$gnewp_rss_kib") leaner)"
@@ -102,14 +103,14 @@ if [[ "$HAS_GNU" -eq 1 ]]; then
     echo "  -> GNU parallel: ${gnu_cold_ms} ms | Peak RSS: ${gnu_rss_kib:-n/a} KiB ($(speedup_str "$gnu_cold_ms" "$gnewp_cold_ms") faster${leaner})"
 fi
 
-# A2. 1,000 Short Tasks (-j 12 /usr/bin/true)
+# A2. 1,000 Short Tasks (-j 12 true)
 echo ""
-echo "[A2] 1,000 Short CLI Tasks (-j 12 /usr/bin/true :::: list_1000.txt)"
+echo "[A2] 1,000 Short CLI Tasks (-j 12 ${TRUE_BIN} :::: list_1000.txt)"
 seq 1 1000 > "$TMP_DIR/list_1000.txt"
-gnewp_1k_ms=$(bench_median_ms 3 "$GNEWP -j 12 /usr/bin/true :::: '$TMP_DIR/list_1000.txt' >/dev/null")
+gnewp_1k_ms=$(bench_median_ms 3 "$GNEWP -j 12 $TRUE_BIN :::: '$TMP_DIR/list_1000.txt' >/dev/null")
 echo "  -> gnewp:        ${gnewp_1k_ms} ms"
 if [[ "$HAS_GNU" -eq 1 ]]; then
-    gnu_1k_ms=$(bench_median_ms 3 "parallel --will-cite -j 12 /usr/bin/true :::: '$TMP_DIR/list_1000.txt' >/dev/null 2>&1")
+    gnu_1k_ms=$(bench_median_ms 3 "parallel --will-cite -j 12 $TRUE_BIN :::: '$TMP_DIR/list_1000.txt' >/dev/null 2>&1")
     echo "  -> GNU parallel: ${gnu_1k_ms} ms ($(speedup_str "$gnu_1k_ms" "$gnewp_1k_ms") faster)"
 fi
 
