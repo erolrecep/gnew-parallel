@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>GNew Parallel (gnewp) — Scientific Workflow &amp; Task Engine</title>
+  <meta name="description" content="Topology-, SIMD-I/O-, and accelerator-aware modernization of GNU Parallel in ISO C23 + RCRE v2.7.0. Verified on 9 devices.">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="navbar">
+    <a href="index.html" class="nav-brand">
+      <span class="brand-badge">gnewp</span>
+      <span>GNew Parallel</span>
+    </a>
+    <nav>
+      <ul class="nav-links">
+        <li><a href="index.html" class="active">Overview</a></li>
+        <li><a href="getting-started.html">Getting Started</a></li>
+        <li><a href="tutorials/index.html">Tutorials</a></li>
+        <li><a href="benchmarks.html">Benchmarks</a></li>
+        <li><a href="reference.html">CLI Reference</a></li>
+        <li><a href="https://github.com/erolrecep/gnew-parallel" class="btn-cta">GitHub ↗</a></li>
+      </ul>
+    </nav>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="hero-pill">v0.2.2 &middot; ISO C23 + RCRE v2.7.0 &middot; 9 Devices Verified</div>
+      <h1 class="hero-title">
+        Zero-Daemon Scientific Parallelism.<br>
+        <span class="hero-gradient">Silicon-Aware. Pure C23.</span>
+      </h1>
+      <p class="hero-subtitle">
+        Drop-in GNU Parallel ergonomics (<code>:::</code>, <code>::::</code>, <code>--pipe</code>, <code>--colsep</code>, <code>--joblog</code>, <code>-k</code>) rebuilt with a single-threaded <code>kqueue</code>/<code>epoll</code> reactor, NEON/AVX2 SIMD stream splitting, NVML VRAM-gated GPU scheduling, and persistent <code>--worker</code> pools.
+      </p>
+      <div class="hero-actions">
+        <a href="getting-started.html" class="btn btn-primary">Get Started in 5 Min &rarr;</a>
+        <a href="tutorials/index.html" class="btn btn-secondary">Explore 5 Scientific Workflows</a>
+        <a href="https://github.com/erolrecep/gnew-parallel/blob/main/docs/EBOOK.md" class="btn btn-secondary">Read 5-Page E-Book</a>
+      </div>
+    </section>
+
+    <section class="container" style="padding-bottom: 1.5rem;">
+      <div class="grid-4">
+        <div class="card stat-card">
+          <div class="stat-value">72.9&times;</div>
+          <div class="stat-label">Faster Cold Start vs. GNU Parallel</div>
+          <div class="stat-sub">RPi 5: 1.4 ms / 1.6 MiB RSS &middot; M5 Max: 24.8&times;</div>
+        </div>
+        <div class="card stat-card">
+          <div class="stat-value">3.29 GiB/s</div>
+          <div class="stat-label">SIMD <code>--pipe</code> Streaming</div>
+          <div class="stat-sub">M5 Max (3.5&times; vs GNU) &middot; dlbox: 2.16 GiB/s</div>
+        </div>
+        <div class="card stat-card">
+          <div class="stat-value">64.4&times;</div>
+          <div class="stat-label">Persistent <code>--worker</code> Speedup</div>
+          <div class="stat-sub">RPi 5 vs GNU per-item &middot; M5 Max: 57.2&times;</div>
+        </div>
+        <div class="card stat-card">
+          <div class="stat-value">4,428 / 4,428</div>
+          <div class="stat-label">Assertions Passing on 9 Devices</div>
+          <div class="stat-sub">234/234 suites &middot; 225k fuzz iterations</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section container">
+      <div class="section-header">
+        <h2>Pick Your Bottleneck</h2>
+        <p>Every tutorial maps 1:1 to a self-contained, offline workflow in <code>examples/workflows/</code> verified by <code>make test-examples</code> in CI.</p>
+      </div>
+      <div class="grid-3">
+        <a href="tutorials/01-genomics-fastq.html" class="card workflow-card">
+          <div class="badge-row">
+            <span class="badge badge-cyan">01 &middot; Bioinformatics</span>
+            <span class="badge">--pipe --fastq</span>
+          </div>
+          <h3>Atomic FASTQ / FASTA Streaming</h3>
+          <p>Split multi-gigabyte 4-line FASTQ reads and multi-line FASTA contigs with NEON/AVX2 SIMD scanning and zero split records.</p>
+          <span class="wf-link">Start Tutorial 01 &rarr;</span>
+        </a>
+        <a href="tutorials/02-cohort-manifests.html" class="card workflow-card">
+          <div class="badge-row">
+            <span class="badge badge-indigo">02 &middot; Clinical / Data</span>
+            <span class="badge">--colsep</span>
+          </div>
+          <h3>Wide Cohorts &amp; Crash Recovery</h3>
+          <p>Expand arbitrary TSV columns (<code>{1}..{30}+</code>), preserve strict <code>-k</code> output order, and recover only failed Seq IDs with <code>--resume-failed</code>.</p>
+          <span class="wf-link">Start Tutorial 02 &rarr;</span>
+        </a>
+        <a href="tutorials/03-python-workers.html" class="card workflow-card">
+          <div class="badge-row">
+            <span class="badge badge-emerald">03 &middot; Cheminformatics / ML</span>
+            <span class="badge">--worker</span>
+          </div>
+          <h3>Amortize Python Startup Tax</h3>
+          <p>Keep persistent workers resident across thousands of items with LPT skew balancing and kernel <code>FIONREAD</code> EOF safety.</p>
+          <span class="wf-link">Start Tutorial 03 &rarr;</span>
+        </a>
+        <a href="tutorials/04-gpu-vram-gating.html" class="card workflow-card">
+          <div class="badge-row">
+            <span class="badge badge-amber">04 &middot; AI / Cryo-EM</span>
+            <span class="badge">--gpus</span>
+          </div>
+          <h3>NVML VRAM-Gated Scheduling</h3>
+          <p>Prevent CUDA OOM crashes with live free-VRAM checks, 1.5 s per-launch hold ledgers, and automatic <code>CUDA_VISIBLE_DEVICES</code> injection.</p>
+          <span class="wf-link">Start Tutorial 04 &rarr;</span>
+        </a>
+        <a href="tutorials/05-hpc-audit-profile.html" class="card workflow-card">
+          <div class="badge-row">
+            <span class="badge badge-rose">05 &middot; Numerical HPC</span>
+            <span class="badge">--audit --profile</span>
+          </div>
+          <h3>Core Steering &amp; Tracing</h3>
+          <p>Probe silicon caches with <code>--probe</code>, steer P/E cores, classify bottlenecks via <code>--audit=json</code>, and export Perfetto traces.</p>
+          <span class="wf-link">Start Tutorial 05 &rarr;</span>
+        </a>
+        <a href="benchmarks.html" class="card workflow-card">
+          <div class="badge-row">
+            <span class="badge badge-cyan">9 Devices</span>
+            <span class="badge">RCRE v2.7.0</span>
+          </div>
+          <h3>Audited Benchmark Matrix</h3>
+          <p>Inspect full A1–A6 &amp; B1–B2 measurements across Apple M5 Max, <code>dlbox</code> RTX 5060 Ti, RPi 5, 4&times; RPi 4, and 2&times; Jetson Nano.</p>
+          <span class="wf-link">View Benchmarks &rarr;</span>
+        </a>
+      </div>
+    </section>
+
+    <section class="section container" style="padding-top: 1rem;">
+      <div class="card">
+        <div class="badge-row" style="margin-bottom: 0.75rem;">
+          <span class="badge badge-emerald">Quickstart</span>
+          <span class="badge">Zero Dependencies</span>
+        </div>
+        <h2 style="font-size: 1.35rem; margin-bottom: 0.5rem;">Clone, Build, Probe, Verify</h2>
+        <pre><code>git clone https://github.com/erolrecep/gnew-parallel.git
+cd gnew-parallel
+make all
+./bin/gnewp --probe
+make test &amp;&amp; make test-examples</code></pre>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <p>
+      <strong>GNew Parallel (<code>gnewp</code>)</strong> v0.2.2 &middot; Powered by ISO C23 &amp; <a href="https://github.com/erolrecep/rcre">RCRE v2.7.0</a> &middot;
+      <a href="https://github.com/erolrecep/gnew-parallel">GitHub</a> &middot;
+      <a href="benchmarks.html">9-Device Benchmarks</a> &middot;
+      <a href="reference.html">CLI Reference</a>
+    </p>
+  </footer>
+  <script src="js/site.js"></script>
+</body>
+</html>

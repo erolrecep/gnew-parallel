@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Getting Started — GNew Parallel (gnewp)</title>
+  <meta name="description" content="Go from zero to silicon-aware parallel workflows in under 5 minutes with gnewp.">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/docs.css">
+</head>
+<body>
+  <header class="navbar">
+    <a href="index.html" class="nav-brand">
+      <span class="brand-badge">gnewp</span>
+      <span>GNew Parallel</span>
+    </a>
+    <nav>
+      <ul class="nav-links">
+        <li><a href="index.html">Overview</a></li>
+        <li><a href="getting-started.html" class="active">Getting Started</a></li>
+        <li><a href="tutorials/index.html">Tutorials</a></li>
+        <li><a href="benchmarks.html">Benchmarks</a></li>
+        <li><a href="reference.html">CLI Reference</a></li>
+        <li><a href="https://github.com/erolrecep/gnew-parallel" class="btn-cta">GitHub ↗</a></li>
+      </ul>
+    </nav>
+  </header>
+
+  <div class="docs-layout">
+    <aside class="docs-sidebar">
+      <div class="sidebar-group">
+        <div class="sidebar-title">Getting Started</div>
+        <ul class="sidebar-nav">
+          <li><a href="#install" class="active">1. Install &amp; Build</a></li>
+          <li><a href="#probe">2. Inspect Your Silicon</a></li>
+          <li><a href="#first-4">3. Your First 4 Commands</a></li>
+          <li><a href="#audit">4. Verify Saturation (--audit)</a></li>
+          <li><a href="#migration">5. GNU Parallel Migration</a></li>
+        </ul>
+      </div>
+      <div class="sidebar-group">
+        <div class="sidebar-title">Workflow Tutorials</div>
+        <ul class="sidebar-nav">
+          <li><a href="tutorials/01-genomics-fastq.html">01 &middot; Genomics FASTQ/FASTA</a></li>
+          <li><a href="tutorials/02-cohort-manifests.html">02 &middot; Wide Cohort Manifests</a></li>
+          <li><a href="tutorials/03-python-workers.html">03 &middot; Python Worker Pools</a></li>
+          <li><a href="tutorials/04-gpu-vram-gating.html">04 &middot; GPU VRAM Gating</a></li>
+          <li><a href="tutorials/05-hpc-audit-profile.html">05 &middot; HPC Audit &amp; Tracing</a></li>
+        </ul>
+      </div>
+    </aside>
+
+    <main class="docs-content">
+      <div class="badge-row" style="margin-bottom: 0.75rem;">
+        <span class="badge badge-emerald">5-Minute Onboarding</span>
+        <span class="badge">v0.2.2 &middot; RCRE v2.7.0</span>
+      </div>
+      <h1>Getting Started</h1>
+      <p class="docs-lead">Build the zero-dependency C23 binary, inspect your CPU caches and SIMD engine with <code>--probe</code>, and run your first audited parallel commands.</p>
+
+      <h2 id="install"><span class="step-num">1</span> Install &amp; Build</h2>
+      <p><code>gnewp</code> requires only a C23-capable compiler (<code>clang &ge; 16</code> or <code>gcc &ge; 13</code>) and POSIX <code>make</code>. Select your platform below:</p>
+
+      <div data-tabs>
+        <div class="tabs-bar">
+          <button type="button" class="tab-btn active" data-tab="macos">macOS Apple Silicon</button>
+          <button type="button" class="tab-btn" data-tab="ubuntu">Ubuntu / Debian x86-64</button>
+          <button type="button" class="tab-btn" data-tab="rpi5">Raspberry Pi 5 (Debian 13)</button>
+          <button type="button" class="tab-btn" data-tab="rpi4">Raspberry Pi 4 (Debian 12)</button>
+          <button type="button" class="tab-btn" data-tab="jetson">Jetson Nano (Ubuntu 18.04)</button>
+        </div>
+        <div class="tab-panel active" data-panel="macos">
+          <pre><code>git clone https://github.com/erolrecep/gnew-parallel.git &amp;&amp; cd gnew-parallel
+make prep &amp;&amp; make all
+make test &amp;&amp; make test-examples</code></pre>
+        </div>
+        <div class="tab-panel" data-panel="ubuntu">
+          <pre><code>git clone https://github.com/erolrecep/gnew-parallel.git &amp;&amp; cd gnew-parallel
+make prep &amp;&amp; make all CC=gcc
+make static CC=gcc   # Optional standalone Linux binary: bin/gnewp-static
+make test CC=gcc &amp;&amp; make test-examples</code></pre>
+        </div>
+        <div class="tab-panel" data-panel="rpi5">
+          <pre><code>git clone https://github.com/erolrecep/gnew-parallel.git &amp;&amp; cd gnew-parallel
+make prep &amp;&amp; make all CC=gcc
+make static CC=gcc   # Produces bin/gnewp-static (aarch64)
+make test CC=gcc &amp;&amp; make test-examples</code></pre>
+        </div>
+        <div class="tab-panel" data-panel="rpi4">
+          <pre><code># Debian 12 ships GCC 12.2 (pre-C23); use Clang 16+:
+sudo apt-get install -y clang-16 make git python3
+git clone https://github.com/erolrecep/gnew-parallel.git &amp;&amp; cd gnew-parallel
+make all CC=clang-16
+make test CC=clang-16 &amp;&amp; make test-examples</code></pre>
+        </div>
+        <div class="tab-panel" data-panel="jetson">
+          <pre><code># Ubuntu 18.04 ships GCC 7.5; use conda-forge GCC 13+ (e.g. rcre-c23 env):
+CC="$CONDA_PREFIX/bin/aarch64-conda-linux-gnu-gcc"
+LD="-lm -lpthread -ldl -Wl,-rpath,$CONDA_PREFIX/lib"
+make all CC="$CC" LDFLAGS="$LD"
+make test CC="$CC" LDFLAGS="$LD" &amp;&amp; make test-examples</code></pre>
+        </div>
+      </div>
+
+      <h2 id="probe"><span class="step-num">2</span> Inspect Your Silicon (<code>--probe</code>)</h2>
+      <p>Before tuning <code>-j</code> or <code>--block</code>, run <code>./bin/gnewp --probe</code> to confirm the exact RCRE version, SIMD HAL vector kernel, cache sizes, topology steering, reactor backend, and Linux pipe buffer ceiling:</p>
+
+      <div class="grid-2">
+        <div>
+          <h3>Apple M5 Max (macOS arm64)</h3>
+          <pre><code>gnewp 0.2.2 | RCRE 2.7.0 | ABI 0x020000
+CPU:         Apple M5 Max
+SIMD HAL:    ARM NEON 128-bit
+Topology:    18 logical (P: 6, E: 12, Quota: 18) | Steering: Mach QoS (P/E cores)
+Caches:      L1d 128.0 KiB | L2 16.0 MiB | L3 unknown | cache_line 128 B
+Memory:      128 GiB physical RAM
+Reactor:     kqueue
+Pipe Buffer: OS default
+Sanitizers:  none</code></pre>
+        </div>
+        <div>
+          <h3>dlbox (Ubuntu 26.04 x86-64 AVX2)</h3>
+          <pre><code>gnewp 0.2.2 | RCRE 2.7.0 | ABI 0x020000
+CPU:         AMD Ryzen Threadripper 2950X 16-Core Processor
+SIMD HAL:    x86 AVX2 256-bit
+Topology:    32 logical (P: 0, E: 0, Quota: 32) | Steering: homogeneous (no-op)
+Caches:      L1d 32.0 KiB | L2 512.0 KiB | L3 8.0 MiB | cache_line 64 B
+Memory:      61859.0 MiB physical RAM
+Reactor:     epoll
+Pipe Buffer: F_SETPIPE_SZ (max 1048576 B)
+Sanitizers:  none</code></pre>
+        </div>
+      </div>
+
+      <h2 id="first-4"><span class="step-num">3</span> Your First 4 Commands</h2>
+      <p>Progress from inline lists to streaming SIMD pipelines using exact GNU Parallel syntax:</p>
+
+      <h3>A. Inline fan-out (<code>:::</code>) with safe <code>--dry-run</code> preview</h3>
+      <pre><code>./bin/gnewp --dry-run echo 'job={#} slot={%} item={}' ::: alpha beta gamma
+./bin/gnewp -j 4 -k echo 'job={#} slot={%} item={}' ::: alpha beta gamma</code></pre>
+
+      <h3>B. Manifest file (<code>::::</code>) + deterministic order (<code>-k</code>) + path modifiers</h3>
+      <pre><code># {/.} strips both directory and extension; -k keeps input sequence order in RAM slabs
+./bin/gnewp -j 8 -k echo '{1/.}:{2}' :::: samples.txt ::: chr1 chr2 chr3</code></pre>
+
+      <h3>C. Tabular columns (<code>--colsep '\t'</code>) with no fixed column cap</h3>
+      <pre><code>./bin/gnewp -j 8 -k --colsep '\t' 'printf "%s|%s|%s\n" {1} {2/.} {3}' :::: cohort.tsv</code></pre>
+
+      <h3>D. High-throughput SIMD streaming (<code>--pipe --block 16M</code>)</h3>
+      <pre><code>./bin/gnewp -j 12 --pipe --block 16M 'grep -c ERROR' &lt; server.log | awk '{s+=$1} END {print s}'</code></pre>
+
+      <div class="callout callout-tip">
+        <strong>Tip: Free speed on Python / R / Node workloads</strong>
+        <p>When more than 20 per-item interpreter invocations run without <code>--worker</code>, <code>gnewp</code> prints a single <code>gnewp: tip:</code> line on <code>stderr</code> suggesting persistent <code>--worker</code> pools. Set <code>GNEWP_NO_TIPS=1</code> to silence it in scripts.</p>
+      </div>
+
+      <h2 id="audit"><span class="step-num">4</span> Verify Saturation (<code>--audit</code>)</h2>
+      <p>Add <code>--audit</code> (or <code>--audit=json</code> / <code>--audit=csv</code>) to collect zero-overhead POSIX <code>wait4(2)</code> telemetry after every run:</p>
+      <pre><code>./bin/gnewp --audit -j 8 'gzip -9 -c {} &gt; {.}.gz' ::: *.fastq</code></pre>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Classification</th><th>What Triggered It</th><th>Recommended Action</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><span class="badge badge-emerald">COMPUTE-BOUND</span></td><td>High CPU saturation with minimal contention</td><td>Optimal concurrency achieved.</td></tr>
+            <tr><td><span class="badge badge-amber">UNDERSUBSCRIBED</span></td><td>CPU efficiency &lt; 70% with idle cores</td><td>Increase <code>-j</code> toward logical/quota core count.</td></tr>
+            <tr><td><span class="badge badge-cyan">I/O-BOUND</span></td><td>Low CPU efficiency with high block I/O / voluntary switches</td><td>Stage inputs on NVMe, tmpfs (<code>/dev/shm</code>), or fast scratch.</td></tr>
+            <tr><td><span class="badge badge-rose">OVERSUBSCRIBED</span></td><td>CPU efficiency &gt; 115% or excessive involuntary switches</td><td>Lower <code>-j</code> or set <code>OMP_NUM_THREADS=1</code>.</td></tr>
+            <tr><td><span class="badge badge-rose">MEMORY CONSTRAINED</span></td><td>High major page faults / near-exhausted host RAM</td><td>Reduce <code>-j</code> to avoid OOM killer and swap thrashing.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="migration"><span class="step-num">5</span> GNU Parallel Drop-In Migration</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Existing GNU Parallel Command</th><th><code>gnewp</code> Equivalent</th><th>Benefit</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>parallel -j 8 cmd ::: *.dat</code></td><td><code>gnewp -j 8 cmd ::: *.dat</code></td><td>Shell-bypass <code>posix_spawnp</code>, 11–13&times; leaner RSS</td></tr>
+            <tr><td><code>parallel --pipe -L 4 cmd &lt; r.fq</code></td><td><code>gnewp --pipe --fastq cmd &lt; r.fq</code></td><td>Atomic 4-line SIMD cuts (0 split reads)</td></tr>
+            <tr><td><code>parallel python3 f.py {} ::: *</code></td><td><code>gnewp --worker python3 f.py ::: *</code></td><td>28–64&times; startup amortization (read <code>stdin</code> to EOF)</td></tr>
+            <tr><td><code>parallel 'CUDA_VISIBLE_DEVICES=... cmd'</code></td><td><code>gnewp --gpus --vram-per-job 8G cmd</code></td><td>Dynamic NVML VRAM gating + 1.5 s hold ledger</td></tr>
+            <tr><td><code>parallel --halt now,fail=1 ...</code></td><td><code>gnewp --halt now,fail=1 ...</code></td><td>Strict grammar; propagates exact failing exit code</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout callout-warn">
+        <strong>Intentionally Out of Scope</strong>
+        <p>For RFC-4180 quoted <code>--csv</code>, <code>--header</code> named columns, inline Perl <code>{= ... =}</code>, <code>-X</code>/<code>-m</code>/<code>--xargs</code>, or multi-node SSH (<code>-S</code>), keep GNU Parallel or Slurm <code>srun</code> + <code>gnewp</code>. See the complete list in the <a href="reference.html">CLI Reference</a>.</p>
+      </div>
+
+      <div class="pager">
+        <a href="index.html"><small>&larr; Previous</small><span>Overview</span></a>
+        <a href="tutorials/index.html" class="next"><small>Next &rarr;</small><span>5 Scientific Workflow Tutorials</span></a>
+      </div>
+    </main>
+  </div>
+
+  <footer class="site-footer">
+    <p><strong>GNew Parallel (<code>gnewp</code>)</strong> v0.2.2 &middot; <a href="https://github.com/erolrecep/gnew-parallel">GitHub</a> &middot; <a href="benchmarks.html">Benchmarks</a></p>
+  </footer>
+  <script src="js/site.js"></script>
+</body>
+</html>

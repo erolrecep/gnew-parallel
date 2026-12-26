@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Tutorial 05: HPC Core Steering, Auditing &amp; Tracing — GNew Parallel</title>
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg">
+  <link rel="stylesheet" href="../css/style.css">
+  <link rel="stylesheet" href="../css/docs.css">
+</head>
+<body>
+  <header class="navbar">
+    <a href="../index.html" class="nav-brand">
+      <span class="brand-badge">gnewp</span>
+      <span>GNew Parallel</span>
+    </a>
+    <nav>
+      <ul class="nav-links">
+        <li><a href="../index.html">Overview</a></li>
+        <li><a href="../getting-started.html">Getting Started</a></li>
+        <li><a href="index.html" class="active">Tutorials</a></li>
+        <li><a href="../benchmarks.html">Benchmarks</a></li>
+        <li><a href="../reference.html">CLI Reference</a></li>
+        <li><a href="https://github.com/erolrecep/gnew-parallel" class="btn-cta">GitHub ↗</a></li>
+      </ul>
+    </nav>
+  </header>
+
+  <div class="docs-layout">
+    <aside class="docs-sidebar">
+      <div class="sidebar-group">
+        <div class="sidebar-title">Scientific Workflows</div>
+        <ul class="sidebar-nav">
+          <li><a href="index.html">Catalog Overview</a></li>
+          <li><a href="01-genomics-fastq.html">01 &middot; Genomics FASTQ/FASTA</a></li>
+          <li><a href="02-cohort-manifests.html">02 &middot; Wide Cohort Manifests</a></li>
+          <li><a href="03-python-workers.html">03 &middot; Python Worker Pools</a></li>
+          <li><a href="04-gpu-vram-gating.html">04 &middot; GPU VRAM Gating</a></li>
+          <li><a href="05-hpc-audit-profile.html" class="active">05 &middot; HPC Audit &amp; Tracing</a></li>
+        </ul>
+      </div>
+      <div class="sidebar-group">
+        <div class="sidebar-title">On This Page</div>
+        <ul class="sidebar-nav">
+          <li><a href="#problem">1. Problem &amp; Bottleneck</a></li>
+          <li><a href="#setup">2. Setup &amp; Data</a></li>
+          <li><a href="#pipeline">3. Annotated Pipeline</a></li>
+          <li><a href="#output">4. Expected Output</a></li>
+          <li><a href="#perf">5. Performance &amp; Telemetry</a></li>
+          <li><a href="#prod">6. Production Hardening</a></li>
+        </ul>
+      </div>
+    </aside>
+
+    <main class="docs-content">
+      <div class="badge-row" style="margin-bottom: 0.75rem;">
+        <span class="badge badge-rose">Tutorial 05 &middot; Numerical HPC / Systems</span>
+        <span class="badge">Intermediate</span>
+        <span class="badge"><a href="https://github.com/erolrecep/gnew-parallel/tree/main/examples/workflows/05-hpc-audit-profile" style="color: inherit;">Source on GitHub ↗</a></span>
+      </div>
+      <h1>Core Steering, Resource Auditing &amp; Perfetto Tracing</h1>
+      <p class="docs-lead">Inspect host hardware with <code>--probe</code>, steer P/E cores or Linux big.LITTLE tiers with <code>--cores=perf|eff</code>, audit saturation via <code>--audit=json</code>, and export Perfetto timelines.</p>
+
+      <h2 id="problem"><span class="step-num">1</span> Scientific Problem &amp; Bottleneck</h2>
+      <p>Launching parallel jobs blindly causes silent throughput collapse: background compression steals Performance cores from interactive solvers, container jobs ignore <code>cgroups v2</code> quotas, and OpenMP libraries oversubscribe cores without warning.</p>
+      <p><code>gnewp</code> exposes your silicon directly via <code>--probe</code>, steers tasks onto Performance or Efficiency tiers (Mach QoS on macOS, <code>sched_setaffinity</code> on heterogeneous Linux), collects zero-overhead <code>wait4(2)</code> telemetry with <code>--audit</code>, and writes Chrome Tracing / Perfetto JSON timelines with <code>--profile</code>.</p>
+
+      <h2 id="setup"><span class="step-num">2</span> Setup &amp; Synthetic Data</h2>
+      <pre><code>bash examples/workflows/05-hpc-audit-profile/run.sh</code></pre>
+
+      <h2 id="pipeline"><span class="step-num">3</span> Annotated <code>gnewp</code> Pipeline</h2>
+      <pre><code># 1. Inspect silicon, SIMD HAL, caches, topology, and reactor
+gnewp --probe
+
+# 2. Latency-critical Monte Carlo sweep on P-cores with JSON audit + Perfetto trace
+gnewp -j 4 --cores=perf -k \
+    --audit=json --profile mc_trace.json \
+    python3 mc_pi.py --seed {} --samples 15000 \
+    ::: $(seq 1 16) &gt; mc.out 2&gt; audit.json
+
+# 3. Background NUL-delimited (-0) checksum sweep isolated to E-cores
+find data -type f -name '*.dat' -print0 \
+    | gnewp -0 -j 4 --cores=eff -k cksum &gt; cksum.out</code></pre>
+
+      <h2 id="output"><span class="step-num">4</span> Expected Output &amp; Correctness Check</h2>
+      <pre><code>gnewp 0.2.2 | RCRE 2.7.0 | ABI 0x020000
+CPU:         Apple M5 Max
+SIMD HAL:    ARM NEON 128-bit
+Topology:    18 logical (P: 6, E: 12, Quota: 18) | Steering: Mach QoS (P/E cores)
+Caches:      L1d 128.0 KiB | L2 16.0 MiB | L3 unknown | cache_line 128 B
+Memory:      128 GiB physical RAM
+Reactor:     kqueue
+Pipe Buffer: OS default
+Sanitizers:  none
+Monte Carlo verified: 16/16 tasks, mean_pi=3.139783
+Audit: COMPUTE-BOUND (Optimal CPU Saturation) | CPU eff=93.4% | Peak RSS=17088512 B
+Perfetto trace events: 19
+E-core NUL-delimited sweep verified: 8/8 checksums</code></pre>
+
+      <h2 id="perf"><span class="step-num">5</span> Performance &amp; Telemetry</h2>
+      <p>Load the exported <code>mc_trace.json</code> in <a href="https://ui.perfetto.dev">ui.perfetto.dev</a> to visualize exact slot occupancy, total wall-clock spans, and straggler tails. For CI regression gates, parse <code>audit.json</code>'s <code>metrics.cpu_efficiency_pct</code> and <code>classification</code> fields directly.</p>
+
+      <h2 id="prod"><span class="step-num">6</span> Production Hardening</h2>
+      <ul>
+        <li>On Linux containers and HPC clusters, leaving <code>-j</code> omitted (<code>0</code>) automatically respects <code>cgroups v2</code> (<code>cpu.max</code>) and <code>SLURM_CPUS_ON_NODE</code>.</li>
+        <li>Always use <code>-0</code> with <code>find -print0</code> whenever filenames may contain spaces, newlines, or quotes.</li>
+        <li>If <code>--audit</code> classifies a run as <code>OVERSUBSCRIBED</code>, set <code>OMP_NUM_THREADS=1 MKL_NUM_THREADS=1</code> before increasing <code>-j</code>.</li>
+      </ul>
+
+      <div class="pager">
+        <a href="04-gpu-vram-gating.html"><small>&larr; Previous</small><span>04 &middot; GPU VRAM Gating</span></a>
+        <a href="../benchmarks.html" class="next"><small>Next &rarr;</small><span>9-Device Benchmarks</span></a>
+      </div>
+    </main>
+  </div>
+
+  <footer class="site-footer">
+    <p><strong>GNew Parallel (<code>gnewp</code>)</strong> v0.2.2 &middot; <a href="https://github.com/erolrecep/gnew-parallel">GitHub</a></p>
+  </footer>
+  <script src="../js/site.js"></script>
+</body>
+</html>

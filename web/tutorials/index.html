@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Scientific Workflow Tutorials — GNew Parallel (gnewp)</title>
+  <meta name="description" content="Five self-contained scientific workflows teaching FASTQ SIMD streaming, wide TSV recovery, persistent Python workers, GPU VRAM gating, and HPC auditing.">
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg">
+  <link rel="stylesheet" href="../css/style.css">
+  <link rel="stylesheet" href="../css/docs.css">
+</head>
+<body>
+  <header class="navbar">
+    <a href="../index.html" class="nav-brand">
+      <span class="brand-badge">gnewp</span>
+      <span>GNew Parallel</span>
+    </a>
+    <nav>
+      <ul class="nav-links">
+        <li><a href="../index.html">Overview</a></li>
+        <li><a href="../getting-started.html">Getting Started</a></li>
+        <li><a href="index.html" class="active">Tutorials</a></li>
+        <li><a href="../benchmarks.html">Benchmarks</a></li>
+        <li><a href="../reference.html">CLI Reference</a></li>
+        <li><a href="https://github.com/erolrecep/gnew-parallel" class="btn-cta">GitHub ↗</a></li>
+      </ul>
+    </nav>
+  </header>
+
+  <div class="docs-layout">
+    <aside class="docs-sidebar">
+      <div class="sidebar-group">
+        <div class="sidebar-title">Scientific Workflows</div>
+        <ul class="sidebar-nav">
+          <li><a href="index.html" class="active">Catalog Overview</a></li>
+          <li><a href="01-genomics-fastq.html">01 &middot; Genomics FASTQ/FASTA</a></li>
+          <li><a href="02-cohort-manifests.html">02 &middot; Wide Cohort Manifests</a></li>
+          <li><a href="03-python-workers.html">03 &middot; Python Worker Pools</a></li>
+          <li><a href="04-gpu-vram-gating.html">04 &middot; GPU VRAM Gating</a></li>
+          <li><a href="05-hpc-audit-profile.html">05 &middot; HPC Audit &amp; Tracing</a></li>
+        </ul>
+      </div>
+    </aside>
+
+    <main class="docs-content">
+      <div class="badge-row" style="margin-bottom: 0.75rem;">
+        <span class="badge badge-emerald">5 Runnable Workflows</span>
+        <span class="badge">CI-Verified &middot; Offline &middot; Stdlib Only</span>
+      </div>
+      <h1>Scientific Workflow Tutorials</h1>
+      <p class="docs-lead">Every tutorial runs locally in seconds with synthetic data (no downloads, no external packages) and is enforced in CI by <code>make test-examples</code>.</p>
+
+      <pre><code>make all
+make test-examples   # Runs and verifies all 5 workflows end-to-end</code></pre>
+
+      <div class="filter-bar">
+        <input type="search" class="search-input" placeholder="Search workflows (e.g. fastq, gpu, resume, lpt)..." data-search-target="tutorial-grid">
+      </div>
+
+      <div class="grid-2" id="tutorial-grid">
+        <a href="01-genomics-fastq.html" class="card workflow-card" data-searchable>
+          <div class="badge-row">
+            <span class="badge badge-cyan">01 &middot; Bioinformatics</span>
+            <span class="badge">Beginner</span>
+          </div>
+          <h3>Atomic FASTQ &amp; FASTA SIMD Streaming</h3>
+          <p>Stream 20,000 variable-length FASTQ reads and 500 multi-line FASTA contigs with zero split records and JSON telemetry.</p>
+          <div class="badge-row">
+            <span class="badge">--pipe --fastq</span>
+            <span class="badge">--fasta</span>
+            <span class="badge">--audit=json</span>
+          </div>
+          <span class="wf-link">Open Tutorial 01 &rarr;</span>
+        </a>
+
+        <a href="02-cohort-manifests.html" class="card workflow-card" data-searchable>
+          <div class="badge-row">
+            <span class="badge badge-indigo">02 &middot; Clinical / Data</span>
+            <span class="badge">Beginner</span>
+          </div>
+          <h3>Wide Cohort Manifests &amp; Crash Recovery</h3>
+          <p>Drive a 40-row &times; 30-column TSV manifest in strict <code>-k</code> order, inject a failure on row 17, and recover only that task.</p>
+          <div class="badge-row">
+            <span class="badge">--colsep</span>
+            <span class="badge">-k</span>
+            <span class="badge">--joblog</span>
+            <span class="badge">--resume-failed</span>
+          </div>
+          <span class="wf-link">Open Tutorial 02 &rarr;</span>
+        </a>
+
+        <a href="03-python-workers.html" class="card workflow-card" data-searchable>
+          <div class="badge-row">
+            <span class="badge badge-emerald">03 &middot; Cheminformatics / ML</span>
+            <span class="badge">Intermediate</span>
+          </div>
+          <h3>Persistent Python Worker Pools &amp; LPT Balancing</h3>
+          <p>Eliminate interpreter startup tax, observe automatic <code>gnewp: tip:</code> advisories, verify LPT skew balancing, and catch early exits.</p>
+          <div class="badge-row">
+            <span class="badge">--worker</span>
+            <span class="badge">LPT</span>
+            <span class="badge">FIONREAD</span>
+          </div>
+          <span class="wf-link">Open Tutorial 03 &rarr;</span>
+        </a>
+
+        <a href="04-gpu-vram-gating.html" class="card workflow-card" data-searchable>
+          <div class="badge-row">
+            <span class="badge badge-amber">04 &middot; AI / Cryo-EM</span>
+            <span class="badge">Intermediate</span>
+          </div>
+          <h3>Multi-GPU NVML VRAM-Gated Scheduling</h3>
+          <p>Gate concurrent launches on free VRAM with 1.5 s hold ledgers and automatic <code>CUDA_VISIBLE_DEVICES</code> + <code>{gpu}</code> binding.</p>
+          <div class="badge-row">
+            <span class="badge">--gpus</span>
+            <span class="badge">--vram-per-job</span>
+            <span class="badge">{gpu}</span>
+          </div>
+          <span class="wf-link">Open Tutorial 04 &rarr;</span>
+        </a>
+
+        <a href="05-hpc-audit-profile.html" class="card workflow-card" data-searchable>
+          <div class="badge-row">
+            <span class="badge badge-rose">05 &middot; Numerical HPC</span>
+            <span class="badge">Intermediate</span>
+          </div>
+          <h3>Core Steering, Auditing &amp; Perfetto Tracing</h3>
+          <p>Inspect caches via <code>--probe</code>, steer P/E cores, audit CPU efficiency, export Perfetto traces, and sweep NUL-delimited files.</p>
+          <div class="badge-row">
+            <span class="badge">--probe</span>
+            <span class="badge">--cores</span>
+            <span class="badge">--profile</span>
+            <span class="badge">-0</span>
+          </div>
+          <span class="wf-link">Open Tutorial 05 &rarr;</span>
+        </a>
+      </div>
+
+      <div class="pager">
+        <a href="../getting-started.html"><small>&larr; Previous</small><span>Getting Started</span></a>
+        <a href="01-genomics-fastq.html" class="next"><small>Start &rarr;</small><span>01 &middot; Genomics FASTQ/FASTA</span></a>
+      </div>
+    </main>
+  </div>
+
+  <footer class="site-footer">
+    <p><strong>GNew Parallel (<code>gnewp</code>)</strong> v0.2.2 &middot; <a href="https://github.com/erolrecep/gnew-parallel/tree/main/examples/workflows">Browse Source on GitHub</a></p>
+  </footer>
+  <script src="../js/site.js"></script>
+</body>
+</html>

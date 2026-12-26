@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Tutorial 04: Multi-GPU VRAM Gating — GNew Parallel</title>
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg">
+  <link rel="stylesheet" href="../css/style.css">
+  <link rel="stylesheet" href="../css/docs.css">
+</head>
+<body>
+  <header class="navbar">
+    <a href="../index.html" class="nav-brand">
+      <span class="brand-badge">gnewp</span>
+      <span>GNew Parallel</span>
+    </a>
+    <nav>
+      <ul class="nav-links">
+        <li><a href="../index.html">Overview</a></li>
+        <li><a href="../getting-started.html">Getting Started</a></li>
+        <li><a href="index.html" class="active">Tutorials</a></li>
+        <li><a href="../benchmarks.html">Benchmarks</a></li>
+        <li><a href="../reference.html">CLI Reference</a></li>
+        <li><a href="https://github.com/erolrecep/gnew-parallel" class="btn-cta">GitHub ↗</a></li>
+      </ul>
+    </nav>
+  </header>
+
+  <div class="docs-layout">
+    <aside class="docs-sidebar">
+      <div class="sidebar-group">
+        <div class="sidebar-title">Scientific Workflows</div>
+        <ul class="sidebar-nav">
+          <li><a href="index.html">Catalog Overview</a></li>
+          <li><a href="01-genomics-fastq.html">01 &middot; Genomics FASTQ/FASTA</a></li>
+          <li><a href="02-cohort-manifests.html">02 &middot; Wide Cohort Manifests</a></li>
+          <li><a href="03-python-workers.html">03 &middot; Python Worker Pools</a></li>
+          <li><a href="04-gpu-vram-gating.html" class="active">04 &middot; GPU VRAM Gating</a></li>
+          <li><a href="05-hpc-audit-profile.html">05 &middot; HPC Audit &amp; Tracing</a></li>
+        </ul>
+      </div>
+      <div class="sidebar-group">
+        <div class="sidebar-title">On This Page</div>
+        <ul class="sidebar-nav">
+          <li><a href="#problem">1. Problem &amp; Bottleneck</a></li>
+          <li><a href="#setup">2. Setup &amp; Data</a></li>
+          <li><a href="#pipeline">3. Annotated Pipeline</a></li>
+          <li><a href="#output">4. Expected Output</a></li>
+          <li><a href="#perf">5. Performance &amp; Telemetry</a></li>
+          <li><a href="#prod">6. Production Hardening</a></li>
+        </ul>
+      </div>
+    </aside>
+
+    <main class="docs-content">
+      <div class="badge-row" style="margin-bottom: 0.75rem;">
+        <span class="badge badge-amber">Tutorial 04 &middot; AI Inference / Cryo-EM</span>
+        <span class="badge">Intermediate</span>
+        <span class="badge"><a href="https://github.com/erolrecep/gnew-parallel/tree/main/examples/workflows/04-gpu-vram-gating" style="color: inherit;">Source on GitHub ↗</a></span>
+      </div>
+      <h1>Multi-GPU NVML VRAM-Gated Scheduling</h1>
+      <p class="docs-lead">Gate job launches on live free VRAM with <code>--gpus</code> and <code>--vram-per-job</code>, preventing CUDA OOM collisions without requiring a CUDA Toolkit build dependency.</p>
+
+      <h2 id="problem"><span class="step-num">1</span> Scientific Problem &amp; Bottleneck</h2>
+      <p>Static shell modulo assignment (<code>CUDA_VISIBLE_DEVICES=$(( {%} % 4 ))</code>) ignores live GPU memory pressure and triggers <code>CUDA out of memory</code> crashes during concurrent context spin-up. Worse, NVML reports free memory lazily—so launching job 2 milliseconds after job 1 can double-book the same VRAM.</p>
+      <p><code>gnewp</code> lazily <code>dlopen()</code>s <code>libnvidia-ml.so.1</code> only when <code>--gpus</code> is set (zero startup cost on CPU-only runs), enforces a <strong>1.5 s per-launch hold ledger</strong>, and injects both <code>CUDA_VISIBLE_DEVICES</code> and <code>{gpu}</code> automatically.</p>
+
+      <h2 id="setup"><span class="step-num">2</span> Setup &amp; Synthetic Data</h2>
+      <p>By default the workflow runs a deterministic 2-GPU mock (<code>GPU 0 = 8 GiB</code>, <code>GPU 1 = 16 GiB</code>, 1.5 s hold lag enabled) so it executes on any laptop or SBC. On NVIDIA machines, set <code>USE_REAL_GPU=1</code>:</p>
+      <pre><code># Works anywhere (mock 2-GPU NVML with lag enabled):
+bash examples/workflows/04-gpu-vram-gating/run.sh
+
+# Live NVML on NVIDIA hosts (e.g. dlbox RTX 5060 Ti):
+USE_REAL_GPU=1 bash examples/workflows/04-gpu-vram-gating/run.sh</code></pre>
+
+      <h2 id="pipeline"><span class="step-num">3</span> Annotated <code>gnewp</code> Pipeline</h2>
+      <pre><code>gnewp -j 4 -k --gpus --vram-per-job 6G --joblog gpu.log \
+    python3 gpu_task.py {} {gpu} \
+    :::: targets.txt &gt; gpu.out</code></pre>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Flag / Env</th><th>Role in This Pipeline</th></tr></thead>
+          <tbody>
+            <tr><td><code>--gpus</code></td><td>Lazily initializes NVML and exports <code>CUDA_VISIBLE_DEVICES</code> per child.</td></tr>
+            <tr><td><code>--vram-per-job 6G</code></td><td>Blocks launches until a GPU has &ge; 6 GiB free (minus active 1.5 s holds).</td></tr>
+            <tr><td><code>{gpu}</code></td><td>Expands to the assigned 0-based GPU index inside command arguments.</td></tr>
+            <tr><td><code>GNEWP_MOCK_GPUS</code></td><td>Deterministic CI/tutorial simulator (e.g. <code>2:8192,16384</code>).</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="output"><span class="step-num">4</span> Expected Output &amp; Correctness Check</h2>
+      <p>Notice how GPU 0 (8 GiB) fits 1 job at a time while GPU 1 (16 GiB) fits 2 jobs at a time—automatically placing 2 tasks on GPU 0 and 4 tasks on GPU 1:</p>
+      <pre><code>Generated 6 GPU targets -&gt; .../targets.txt
+target=target_01 gpu=0 cuda_visible_devices=0
+target=target_02 gpu=1 cuda_visible_devices=1
+target=target_03 gpu=1 cuda_visible_devices=1
+target=target_04 gpu=0 cuda_visible_devices=0
+target=target_05 gpu=1 cuda_visible_devices=1
+target=target_06 gpu=1 cuda_visible_devices=1
+GPU VRAM gating verified (mock-2gpu (GPU0=8GiB, GPU1=16GiB, 1.5s NVML hold)): 6/6 jobs, GPUs used=['0', '1']</code></pre>
+
+      <h2 id="perf"><span class="step-num">5</span> Performance &amp; Telemetry</h2>
+      <p>Verified live on <code>dlbox</code> (NVIDIA GeForce RTX 5060 Ti, 16 GiB, Ubuntu 26.04) with <code>seq=1..4 gpu=0 cuda=0</code>. Because NVML initialization is lazy, CPU-only jobs on <code>dlbox</code> run in <strong>4.0 ms / 2.6 MiB RSS</strong> (11.3&times; faster and 11.0&times; leaner than eager init).</p>
+
+      <h2 id="prod"><span class="step-num">6</span> Production Hardening</h2>
+      <ul>
+        <li>Combine <code>--gpus --vram-per-job 12G</code> with <code>--worker</code> to keep heavy PyTorch/JAX/Boltz models loaded in VRAM across batches instead of paying model-load time per target.</li>
+        <li>Pair with <code>--joblog</code> and <code>--resume-failed</code> for long overnight sweeps.</li>
+        <li>On Slurm GPU nodes, match <code>--gpus=N</code> to your allocation's GPU count.</li>
+      </ul>
+
+      <div class="pager">
+        <a href="03-python-workers.html"><small>&larr; Previous</small><span>03 &middot; Python Worker Pools</span></a>
+        <a href="05-hpc-audit-profile.html" class="next"><small>Next &rarr;</small><span>05 &middot; HPC Audit &amp; Tracing</span></a>
+      </div>
+    </main>
+  </div>
+
+  <footer class="site-footer">
+    <p><strong>GNew Parallel (<code>gnewp</code>)</strong> v0.2.2 &middot; <a href="https://github.com/erolrecep/gnew-parallel">GitHub</a></p>
+  </footer>
+  <script src="../js/site.js"></script>
+</body>
+</html>

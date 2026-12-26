@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>CLI Reference — GNew Parallel (gnewp)</title>
+  <meta name="description" content="Complete flag, placeholder, halt policy, and --worker contract reference for gnewp v0.2.2.">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/docs.css">
+</head>
+<body>
+  <header class="navbar">
+    <a href="index.html" class="nav-brand">
+      <span class="brand-badge">gnewp</span>
+      <span>GNew Parallel</span>
+    </a>
+    <nav>
+      <ul class="nav-links">
+        <li><a href="index.html">Overview</a></li>
+        <li><a href="getting-started.html">Getting Started</a></li>
+        <li><a href="tutorials/index.html">Tutorials</a></li>
+        <li><a href="benchmarks.html">Benchmarks</a></li>
+        <li><a href="reference.html" class="active">CLI Reference</a></li>
+        <li><a href="https://github.com/erolrecep/gnew-parallel" class="btn-cta">GitHub ↗</a></li>
+      </ul>
+    </nav>
+  </header>
+
+  <div class="docs-layout">
+    <aside class="docs-sidebar">
+      <div class="sidebar-group">
+        <div class="sidebar-title">Reference</div>
+        <ul class="sidebar-nav">
+          <li><a href="#flags" class="active">CLI Flags</a></li>
+          <li><a href="#placeholders">Placeholders &amp; Modifiers</a></li>
+          <li><a href="#halt">Strict --halt &amp; Exit Codes</a></li>
+          <li><a href="#worker-contract">--worker EOF Contract</a></li>
+          <li><a href="#out-of-scope">Out-of-Scope Flags</a></li>
+        </ul>
+      </div>
+    </aside>
+
+    <main class="docs-content">
+      <h1>CLI Reference</h1>
+      <p class="docs-lead">Complete flag and operational contract reference for <code>gnewp</code> v0.2.2 (RCRE v2.7.0).</p>
+
+      <h2 id="flags">CLI Flags</h2>
+      <div class="filter-bar">
+        <input type="search" class="search-input" placeholder="Filter flags (e.g. --pipe, --gpu, --audit)..." data-search-target="flag-table">
+      </div>
+      <div class="table-wrap" id="flag-table">
+        <table>
+          <thead><tr><th>Flag</th><th>Category</th><th>Description</th></tr></thead>
+          <tbody>
+            <tr data-searchable><td><code>-j, --jobs &lt;N&gt;</code></td><td>Core</td><td>Concurrent job slots (<code>0</code> = auto from CPU quota / core policy).</td></tr>
+            <tr data-searchable><td><code>-k, --keep-order</code></td><td>Core</td><td>Emit job outputs strictly in input sequence order (64 KiB RAM slabs + unlinked spill).</td></tr>
+            <tr data-searchable><td><code>-u, --ungroup</code></td><td>Core</td><td>Emit outputs immediately on completion (overrides <code>-k</code>; <code>gnewp</code> flag).</td></tr>
+            <tr data-searchable><td><code>-0, --null</code></td><td>Input</td><td>NUL-delimited input records (pair with <code>find -print0</code>).</td></tr>
+            <tr data-searchable><td><code>--colsep &lt;sep&gt;</code></td><td>Input</td><td>Split each line into unlimited positional <code>{1}..{N}</code> columns (<code>\t</code> supported).</td></tr>
+            <tr data-searchable><td><code>--dry-run</code></td><td>Core</td><td>Print expanded commands without spawning child processes.</td></tr>
+            <tr data-searchable><td><code>--shell</code></td><td>Core</td><td>Force <code>/bin/sh -c</code> even when no shell metacharacters or builtins are present.</td></tr>
+            <tr data-searchable><td><code>--pipe, --pipepart</code></td><td>Streaming</td><td>Split <code>stdin</code> into record-aligned chunks (zero-copy <code>mmap</code> + <code>MADV_DONTNEED</code> on files).</td></tr>
+            <tr data-searchable><td><code>--block &lt;size&gt;</code></td><td>Streaming</td><td>Target chunk size (<code>64K</code>, <code>16M</code>, <code>1G</code>; default <code>1M</code>). Auto-sizes Linux pipe buffers.</td></tr>
+            <tr data-searchable><td><code>--recend &lt;str&gt;</code></td><td>Streaming</td><td>Custom single- or multi-byte record end delimiter for <code>--pipe</code> (default <code>\n</code>).</td></tr>
+            <tr data-searchable><td><code>--fasta</code> / <code>--fastq</code></td><td>Streaming</td><td>Atomic multi-line FASTA (<code>\n&gt;</code>) or 4-line FASTQ SIMD record boundary cutting.</td></tr>
+            <tr data-searchable><td><code>--worker</code></td><td>Pool</td><td>Persistent worker pool feeding newline-delimited batches over <code>stdin</code> with LPT skew balancing and <code>FIONREAD</code> EOF verification.</td></tr>
+            <tr data-searchable><td><code>--gpus[=N]</code></td><td>Accelerator</td><td>Lazily load <code>libnvidia-ml.so.1</code>, bind <code>CUDA_VISIBLE_DEVICES</code> + <code>{gpu}</code>.</td></tr>
+            <tr data-searchable><td><code>--vram-per-job &lt;size&gt;</code></td><td>Accelerator</td><td>Minimum free VRAM required per launch (1.5 s per-launch hold ledger; implies <code>--gpus</code>).</td></tr>
+            <tr data-searchable><td><code>--cores &lt;perf|eff|all&gt;</code></td><td>Hardware</td><td>macOS Mach QoS P/E steering or Linux big.LITTLE <code>sched_setaffinity</code> (soft no-op on homogeneous CPUs).</td></tr>
+            <tr data-searchable><td><code>--use-cpus</code></td><td>Hardware</td><td>GNU boolean flag mapped to <code>--cores=perf</code>.</td></tr>
+            <tr data-searchable><td><code>--no-mem-guard</code></td><td>Hardware</td><td>Disable macOS Unified Memory / Linux PSI pressure throttling.</td></tr>
+            <tr data-searchable><td><code>--retries &lt;N&gt;</code></td><td>Fault Tolerance</td><td>Retry failed per-item tasks up to <code>N</code> times (ignored in <code>--pipe</code> / <code>--worker</code>).</td></tr>
+            <tr data-searchable><td><code>--halt &lt;mode&gt;</code></td><td>Fault Tolerance</td><td>Strict modes: <code>never|0</code>, <code>soon,fail=1|1</code>, <code>now,fail=1|2</code>.</td></tr>
+            <tr data-searchable><td><code>--joblog &lt;file&gt;</code></td><td>Fault Tolerance</td><td>Write GNU-compatible 9-column TSV execution log.</td></tr>
+            <tr data-searchable><td><code>--resume</code> / <code>--resume-failed</code></td><td>Fault Tolerance</td><td>Skip completed (or only succeeded) Seq IDs present in <code>--joblog</code>.</td></tr>
+            <tr data-searchable><td><code>--probe</code></td><td>Telemetry</td><td>Print RCRE version, ABI, CPU brand, SIMD HAL, topology, caches, RAM, reactor, pipe max, sanitizers.</td></tr>
+            <tr data-searchable><td><code>--audit[=table|json|csv]</code></td><td>Telemetry</td><td>Zero-overhead POSIX <code>wait4(2)</code> resource saturation &amp; bottleneck report.</td></tr>
+            <tr data-searchable><td><code>--profile &lt;path&gt;</code></td><td>Telemetry</td><td>Export Chrome Tracing / Perfetto JSON (or HTML if <code>.html</code> suffix).</td></tr>
+            <tr data-searchable><td><code>--bar, --eta</code></td><td>Telemetry</td><td>Display live progress counter on <code>stderr</code>.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="placeholders">Placeholders &amp; Modifiers</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Token</th><th>Meaning</th><th>Example for <code>/data/sample_01.bam</code></th></tr></thead>
+          <tbody>
+            <tr><td><code>{}</code></td><td>Full argument (multiple sources joined with space)</td><td><code>/data/sample_01.bam</code></td></tr>
+            <tr><td><code>{.}</code></td><td>Remove last extension</td><td><code>/data/sample_01</code></td></tr>
+            <tr><td><code>{/}</code></td><td>Basename only</td><td><code>sample_01.bam</code></td></tr>
+            <tr><td><code>{//}</code></td><td>Directory name only</td><td><code>/data</code></td></tr>
+            <tr><td><code>{/.}</code></td><td>Basename without extension</td><td><code>sample_01</code></td></tr>
+            <tr><td><code>{1}..{N}</code></td><td>Positional input / <code>--colsep</code> column + modifiers (<code>{2/.}</code>)</td><td><code>sample_01</code></td></tr>
+            <tr><td><code>{#}</code> / <code>{%}</code></td><td>1-based job sequence ID / 1-based slot ID</td><td><code>17</code> / <code>3</code></td></tr>
+            <tr><td><code>{gpu}</code></td><td>0-based assigned GPU index (or <code>-1</code> without <code>--gpus</code>)</td><td><code>0</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="halt">Strict <code>--halt</code> &amp; Exit-Code Semantics</h2>
+      <ul>
+        <li><code>--halt never</code> (default): run all jobs; exit with the number of failed jobs capped at <code>101</code>.</li>
+        <li><code>--halt soon,fail=1</code>: stop launching new jobs on first failure, let active jobs finish, exit with the failing job's exact status.</li>
+        <li><code>--halt now,fail=1</code>: immediately <code>SIGTERM</code> active job process groups on first failure, exit with the failing job's exact status.</li>
+        <li>Bare <code>now</code>, bare <code>soon</code>, or percentage forms are rejected with exit <code>255</code> (matching strict GNU validation).</li>
+      </ul>
+
+      <h2 id="worker-contract">The <code>--worker</code> EOF Contract</h2>
+      <p>Children launched with <code>--worker</code> receive newline-delimited items (tab-joined for multiple sources/columns) on <code>stdin</code> and <strong>must read until <code>EOF</code></strong>. <code>gnewp</code> holds a two-phase kernel pipe (<code>FIONREAD</code>) read probe so early exits with unread bytes always fail loudly with a non-zero status.</p>
+
+      <h2 id="out-of-scope">Intentionally Out of Scope</h2>
+      <p>Use GNU Parallel or Slurm <code>srun</code> + <code>gnewp</code> for: RFC-4180 quoted <code>--csv</code>, <code>--header</code> named columns, inline Perl <code>{= ... =}</code>, <code>--tag</code>, <code>-X</code>/<code>-m</code>/<code>--xargs</code>, <code>-N</code>, <code>--delay</code>, <code>--timeout</code>, <code>--cat</code>, <code>--fifo</code>, <code>--tmux</code>, <code>sem</code>, and remote SSH (<code>-S</code>).</p>
+
+      <div class="pager">
+        <a href="benchmarks.html"><small>&larr; Previous</small><span>9-Device Benchmarks</span></a>
+        <a href="tutorials/index.html" class="next"><small>Next &rarr;</small><span>Scientific Workflow Tutorials</span></a>
+      </div>
+    </main>
+  </div>
+
+  <footer class="site-footer">
+    <p><strong>GNew Parallel (<code>gnewp</code>)</strong> v0.2.2 &middot; <a href="https://github.com/erolrecep/gnew-parallel">GitHub</a></p>
+  </footer>
+  <script src="js/site.js"></script>
+</body>
+</html>

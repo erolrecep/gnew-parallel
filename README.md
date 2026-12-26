@@ -1,6 +1,7 @@
 # GNew Parallel (`gnewp`)
 
 [![CI — Build, Sanitizers & Fuzz](https://github.com/erolrecep/gnew-parallel/actions/workflows/ci.yml/badge.svg)](https://github.com/erolrecep/gnew-parallel/actions/workflows/ci.yml)
+[![Docs & Tutorials](https://img.shields.io/badge/Docs-Getting_Started_%26_Tutorials-06b6d4?logo=githubpages&logoColor=white)](https://erolrecep.github.io/gnew-parallel/)
 
 **Topology-, SIMD-I/O-, and Accelerator-Aware Modernization of GNU Parallel in ISO C23 + RCRE.**
 
@@ -37,7 +38,9 @@
 
 ## Documentation & Benchmarks
 
-- [**📊 Audited Benchmarks (`docs/benchmarks.md`)**](./docs/benchmarks.md) — the single source of truth for all performance claims: M5 Max / RPi 5 / RPi 4 results (24–86× cold start, 6–20× orchestration, 3.5–5.1× `--pipe`, 31–64× `--worker`), device cost model, and exact reproduction commands.
+- [**🌐 Docs & Tutorial Portal (`web/`)**](https://erolrecep.github.io/gnew-parallel/) — interactive Getting Started guide, 9-device benchmark explorer, searchable CLI reference, and 5 step-by-step scientific workflow tutorials.
+- [**🔬 Runnable Scientific Workflows (`examples/workflows/`)**](./examples/workflows/README.md) — 5 offline, stdlib-only workflows (FASTQ/FASTA streaming, 30-column cohort recovery, Python `--worker` + LPT balancing, NVML VRAM gating, HPC `--audit`/`--profile`), verified in CI via `make test-examples`.
+- [**📊 Audited Benchmarks (`docs/benchmarks.md`)**](./docs/benchmarks.md) — the single source of truth for all performance claims across **9 devices** (M5 Max, `dlbox`, RPi 5, 4× RPi 4, 2× Jetson Nano).
 - [**🏗️ Architecture (`docs/architecture.md`)**](./docs/architecture.md) — the bits and bytes: source map, job data-path, the ten design decisions that beat the Perl core (each with its measured delta), correctness machinery, and an honest out-of-scope list.
 - [**🗺️ Roadmap (`docs/roadmap.md`)**](./docs/roadmap.md) — the cross-device acceleration game plan (device-aware scheduling, I/O scaling, worker intelligence, SVE future-proofing, distribution/CI), anchored on RPi 5 / RPi 4 / Apple Silicon measurements.
 - [**📥 5-Page Technical E-Book (PDF Download)**](./docs/GNew_Parallel_Scientific_Resource_Management_EBook.pdf?raw=1) ([Markdown Edition](./docs/EBOOK.md)) — *GNew Parallel for Efficient Resource Management for Scientific Computing*: why ISO C23 & RCRE were selected, the reactor/SIMD/NVML backbone, and getting started recipes.
@@ -80,7 +83,8 @@ gnewp --audit=json -j 16 ./simulation_step_{} ::: {1..100} > audit.json
 
 ```bash
 make all              # Build optimized bin/gnewp
-make test             # Run 24 unit & extended edge-case suites (410 assertions)
+make test             # Run 26 unit & extended edge-case suites (492 assertions)
+make test-examples    # Run all 5 self-contained scientific workflow examples
 make test-sanitizers  # Verify 0 leaks & 0 UB under ASan + UBSan
 make fuzz             # Run 25,000-iteration adversarial parser/splitter fuzzer
 make bench            # Run audited head-to-head benchmark vs. Perl GNU Parallel

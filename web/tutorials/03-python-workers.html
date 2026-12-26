@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Tutorial 03: Python Worker Pools — GNew Parallel</title>
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg">
+  <link rel="stylesheet" href="../css/style.css">
+  <link rel="stylesheet" href="../css/docs.css">
+</head>
+<body>
+  <header class="navbar">
+    <a href="../index.html" class="nav-brand">
+      <span class="brand-badge">gnewp</span>
+      <span>GNew Parallel</span>
+    </a>
+    <nav>
+      <ul class="nav-links">
+        <li><a href="../index.html">Overview</a></li>
+        <li><a href="../getting-started.html">Getting Started</a></li>
+        <li><a href="index.html" class="active">Tutorials</a></li>
+        <li><a href="../benchmarks.html">Benchmarks</a></li>
+        <li><a href="../reference.html">CLI Reference</a></li>
+        <li><a href="https://github.com/erolrecep/gnew-parallel" class="btn-cta">GitHub ↗</a></li>
+      </ul>
+    </nav>
+  </header>
+
+  <div class="docs-layout">
+    <aside class="docs-sidebar">
+      <div class="sidebar-group">
+        <div class="sidebar-title">Scientific Workflows</div>
+        <ul class="sidebar-nav">
+          <li><a href="index.html">Catalog Overview</a></li>
+          <li><a href="01-genomics-fastq.html">01 &middot; Genomics FASTQ/FASTA</a></li>
+          <li><a href="02-cohort-manifests.html">02 &middot; Wide Cohort Manifests</a></li>
+          <li><a href="03-python-workers.html" class="active">03 &middot; Python Worker Pools</a></li>
+          <li><a href="04-gpu-vram-gating.html">04 &middot; GPU VRAM Gating</a></li>
+          <li><a href="05-hpc-audit-profile.html">05 &middot; HPC Audit &amp; Tracing</a></li>
+        </ul>
+      </div>
+      <div class="sidebar-group">
+        <div class="sidebar-title">On This Page</div>
+        <ul class="sidebar-nav">
+          <li><a href="#problem">1. Problem &amp; Bottleneck</a></li>
+          <li><a href="#setup">2. Setup &amp; Data</a></li>
+          <li><a href="#pipeline">3. Annotated Pipeline</a></li>
+          <li><a href="#output">4. Expected Output</a></li>
+          <li><a href="#perf">5. Performance &amp; Telemetry</a></li>
+          <li><a href="#prod">6. Production Hardening</a></li>
+        </ul>
+      </div>
+    </aside>
+
+    <main class="docs-content">
+      <div class="badge-row" style="margin-bottom: 0.75rem;">
+        <span class="badge badge-emerald">Tutorial 03 &middot; Cheminformatics / ML</span>
+        <span class="badge">Intermediate</span>
+        <span class="badge"><a href="https://github.com/erolrecep/gnew-parallel/tree/main/examples/workflows/03-python-workers" style="color: inherit;">Source on GitHub ↗</a></span>
+      </div>
+      <h1>Persistent Python Worker Pools &amp; LPT Balancing</h1>
+      <p class="docs-lead">Spawn <code>J</code> persistent interpreters once with <code>--worker</code>, balance skewed batches with deterministic LPT packing, and enforce loss-proof EOF delivery via <code>FIONREAD</code>.</p>
+
+      <h2 id="problem"><span class="step-num">1</span> Scientific Problem &amp; Bottleneck</h2>
+      <p>Spawning a fresh Python, RDKit, or PyTorch interpreter per ligand or sample wastes 90–99% of wall-clock time on startup and imports (on Raspberry Pi 4, a single <code>python3 -c pass</code> costs ~514 ms). On top of that, naive round-robin batching creates stragglers when input payload sizes vary dramatically.</p>
+      <p><code>gnewp --worker</code> solves both: it keeps <code>J</code> persistent processes resident, automatically switches to descending <strong>LPT (Longest Processing Time)</strong> bin-packing when single-source item lengths skew &gt; 4&times;, and verifies every child drains <code>stdin</code> to <code>EOF</code> using a two-phase kernel pipe (<code>FIONREAD</code>) handshake.</p>
+
+      <h2 id="setup"><span class="step-num">2</span> Setup &amp; Synthetic Data</h2>
+      <pre><code>bash examples/workflows/03-python-workers/run.sh</code></pre>
+
+      <h2 id="pipeline"><span class="step-num">3</span> Annotated <code>gnewp</code> Pipeline</h2>
+      <pre><code># score_worker.py — ALWAYS loop over sys.stdin until EOF:
+import sys
+for line in sys.stdin:
+    s = line.rstrip("\n")
+    if s:
+        print(f"{s}\t{score(s):.3f}", flush=True)</code></pre>
+      <pre><code># Part A: 80 per-item Python spawns (triggers gnewp: tip:) vs 4 persistent workers
+gnewp -j 4 python3 score_item.py {} :::: ligands_80.txt
+gnewp -j 4 --worker python3 score_worker.py :::: ligands_80.txt
+
+# Part B: 4x 4096 B skewed payloads + 20x 7 B items -> LPT places 1 huge item per worker
+gnewp -j 4 --worker python3 byte_count.py :::: skewed_24.txt
+
+# Part C: Buggy 1-line-then-exit worker -> caught loudly with non-zero exit code
+gnewp -j 2 --worker python3 buggy_worker.py :::: ligands_80.txt</code></pre>
+
+      <h2 id="output"><span class="step-num">4</span> Expected Output &amp; Correctness Check</h2>
+      <pre><code>Generated 80 ligands -&gt; .../ligands_80.txt
+Generated 24 skewed items (4x 4096 B + 20x 7 B) -&gt; .../skewed_24.txt
+Part A: 80/80 exact parity | per-item=167.8 ms -&gt; --worker=10.7 ms (15.7x faster)
+Advisory captured: gnewp: tip: 80 per-item 'python3' invocations detected; --worker amortizes interpreter startup across 4 persistent processes (set GNEWP_NO_TIPS=1 to silence)
+Part B: LPT skewed balance verified -&gt; worker bytes = [4137, 4137, 4137, 4137]
+Part C: FIONREAD EOF guard caught early-exiting worker (rc=2)</code></pre>
+      <div class="callout callout-info">
+        <strong>Byte-Exact Skew Balance</strong>
+        <p>Under naive round-robin, all four 4,096 B payloads (at indices 0, 4, 8, 12) would collide onto Worker 0. LPT bin-packing distributes them exactly: <strong><code>[4137, 4137, 4137, 4137]</code></strong>.</p>
+      </div>
+
+      <h2 id="perf"><span class="step-num">5</span> Performance &amp; Telemetry</h2>
+      <p>From the audited 9-device matrix (<a href="../benchmarks.html">B2: 300 Python tasks, <code>-j 6</code></a>):</p>
+      <ul>
+        <li><strong>Apple M5 Max:</strong> <strong>16.1 ms</strong> (<strong>28.0&times;</strong> vs own per-item, <strong>57.2&times;</strong> vs GNU).</li>
+        <li><strong><code>dlbox</code> (AVX2):</strong> <strong>26.7 ms</strong> (<strong>29.5&times;</strong> vs own per-item).</li>
+        <li><strong>Raspberry Pi 5:</strong> <strong>48.5 ms</strong> (<strong>47.9&times;</strong> vs own per-item, <strong>64.4&times;</strong> vs GNU).</li>
+        <li><strong>Raspberry Pi 4 (<code>rpi01</code>):</strong> <strong>175.7 ms</strong> (<strong>47.8&times;</strong> vs own per-item, <strong>58.7&times;</strong> vs GNU).</li>
+        <li><strong>Jetson Nano (<code>jetson2GB</code>):</strong> <strong>223.5 ms</strong> (<strong>44.9&times;</strong> vs own per-item).</li>
+      </ul>
+
+      <h2 id="prod"><span class="step-num">6</span> Production Hardening</h2>
+      <ul>
+        <li>Workers <strong>must</strong> read <code>sys.stdin</code> to <code>EOF</code>; never break early after reading one line.</li>
+        <li><code>--worker</code> logs <code>--joblog</code> / <code>--resume</code> at worker-batch granularity (keep <code>-j</code> identical across resumed runs) and skips <code>--retries</code> with a warning.</li>
+        <li>When combining <code>--worker</code> with <code>--gpus</code>, each persistent worker holds one GPU reservation for its lifetime—perfect for loading a PyTorch model once per GPU.</li>
+      </ul>
+
+      <div class="pager">
+        <a href="02-cohort-manifests.html"><small>&larr; Previous</small><span>02 &middot; Wide Cohort Manifests</span></a>
+        <a href="04-gpu-vram-gating.html" class="next"><small>Next &rarr;</small><span>04 &middot; GPU VRAM Gating</span></a>
+      </div>
+    </main>
+  </div>
+
+  <footer class="site-footer">
+    <p><strong>GNew Parallel (<code>gnewp</code>)</strong> v0.2.2 &middot; <a href="https://github.com/erolrecep/gnew-parallel">GitHub</a></p>
+  </footer>
+  <script src="../js/site.js"></script>
+</body>
+</html>

@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Tutorial 02: Wide Cohort Manifests — GNew Parallel</title>
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg">
+  <link rel="stylesheet" href="../css/style.css">
+  <link rel="stylesheet" href="../css/docs.css">
+</head>
+<body>
+  <header class="navbar">
+    <a href="../index.html" class="nav-brand">
+      <span class="brand-badge">gnewp</span>
+      <span>GNew Parallel</span>
+    </a>
+    <nav>
+      <ul class="nav-links">
+        <li><a href="../index.html">Overview</a></li>
+        <li><a href="../getting-started.html">Getting Started</a></li>
+        <li><a href="index.html" class="active">Tutorials</a></li>
+        <li><a href="../benchmarks.html">Benchmarks</a></li>
+        <li><a href="../reference.html">CLI Reference</a></li>
+        <li><a href="https://github.com/erolrecep/gnew-parallel" class="btn-cta">GitHub ↗</a></li>
+      </ul>
+    </nav>
+  </header>
+
+  <div class="docs-layout">
+    <aside class="docs-sidebar">
+      <div class="sidebar-group">
+        <div class="sidebar-title">Scientific Workflows</div>
+        <ul class="sidebar-nav">
+          <li><a href="index.html">Catalog Overview</a></li>
+          <li><a href="01-genomics-fastq.html">01 &middot; Genomics FASTQ/FASTA</a></li>
+          <li><a href="02-cohort-manifests.html" class="active">02 &middot; Wide Cohort Manifests</a></li>
+          <li><a href="03-python-workers.html">03 &middot; Python Worker Pools</a></li>
+          <li><a href="04-gpu-vram-gating.html">04 &middot; GPU VRAM Gating</a></li>
+          <li><a href="05-hpc-audit-profile.html">05 &middot; HPC Audit &amp; Tracing</a></li>
+        </ul>
+      </div>
+      <div class="sidebar-group">
+        <div class="sidebar-title">On This Page</div>
+        <ul class="sidebar-nav">
+          <li><a href="#problem">1. Problem &amp; Bottleneck</a></li>
+          <li><a href="#setup">2. Setup &amp; Data</a></li>
+          <li><a href="#pipeline">3. Annotated Pipeline</a></li>
+          <li><a href="#output">4. Expected Output</a></li>
+          <li><a href="#perf">5. Performance &amp; Telemetry</a></li>
+          <li><a href="#prod">6. Production Hardening</a></li>
+        </ul>
+      </div>
+    </aside>
+
+    <main class="docs-content">
+      <div class="badge-row" style="margin-bottom: 0.75rem;">
+        <span class="badge badge-indigo">Tutorial 02 &middot; Clinical / Data Science</span>
+        <span class="badge">Beginner</span>
+        <span class="badge"><a href="https://github.com/erolrecep/gnew-parallel/tree/main/examples/workflows/02-cohort-manifests" style="color: inherit;">Source on GitHub ↗</a></span>
+      </div>
+      <h1>Wide Cohort Manifests &amp; Crash Recovery</h1>
+      <p class="docs-lead">Parse arbitrary-width TSV manifests with <code>--colsep '\t'</code>, guarantee strict <code>-k</code> row order without <code>/tmp</code> inode storms, and recover only failed Seq IDs via <code>--resume-failed</code>.</p>
+
+      <h2 id="problem"><span class="step-num">1</span> Scientific Problem &amp; Bottleneck</h2>
+      <p>Clinical genomics and quantitative finance cohorts commonly store 20–100+ metadata columns per row. Long runs also hit transient NFS hiccups or spot-node preemptions, making full reruns wasteful. GNU Parallel's <code>-k</code> mode allocates a temporary file per task in <code>/tmp</code>, stressing metadata servers at scale.</p>
+      <p><code>gnewp</code> slices columns with zero-copy <code>RCRE_Slice</code> fat pointers (no fixed column limit), buffers 64 KiB per slot in RAM slabs before spilling, and writes GNU-compatible 9-column TSV <code>--joblog</code> files.</p>
+
+      <h2 id="setup"><span class="step-num">2</span> Setup &amp; Synthetic Data</h2>
+      <p>Generates a 40-row &times; 30-column tab-separated manifest and plants a one-shot marker causing <code>PAT_0017</code> to exit <code>42</code> on Pass 1:</p>
+      <pre><code>bash examples/workflows/02-cohort-manifests/run.sh</code></pre>
+
+      <h2 id="pipeline"><span class="step-num">3</span> Annotated <code>gnewp</code> Pipeline</h2>
+      <pre><code># Pass 1: expand {1}, {2/.}, {3}, and {30}; preserve order; log every task
+gnewp -j 4 -k --colsep '\t' --joblog cohort.log \
+    python3 process_sample.py {1} {2/.} {3} {30} fail_17.flag \
+    :::: manifest.tsv &gt; run1.out
+
+# Pass 2: skip all 39 succeeded Seq IDs and re-run ONLY PAT_0017
+gnewp -j 4 -k --colsep '\t' --joblog cohort.log --resume-failed \
+    python3 process_sample.py {1} {2/.} {3} {30} fail_17.flag \
+    :::: manifest.tsv &gt; run2.out</code></pre>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Flag / Token</th><th>Role in This Pipeline</th></tr></thead>
+          <tbody>
+            <tr><td><code>--colsep '\t'</code></td><td>Splits each row into unlimited positional columns (<code>{1}..{30}+</code>).</td></tr>
+            <tr><td><code>{2/.}</code></td><td>Applies basename + strip-extension directly to column 2 (<code>sample_0017.sorted</code>).</td></tr>
+            <tr><td><code>-k</code></td><td>Emits output strictly in <code>PAT_0001..PAT_0040</code> order using 64 KiB RAM slabs.</td></tr>
+            <tr><td><code>--joblog cohort.log</code></td><td>Writes <code>Seq Host Starttime JobRuntime Send Receive Exitval Signal Command</code>.</td></tr>
+            <tr><td><code>--resume-failed</code></td><td>Skips succeeded Seq IDs and re-runs only rows with non-zero <code>Exitval</code>.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="output"><span class="step-num">4</span> Expected Output &amp; Correctness Check</h2>
+      <pre><code>Generated 40 rows x 30 columns -&gt; .../manifest.tsv
+gnewp: tip: 40 per-item 'python3' invocations detected; --worker amortizes interpreter startup across 4 persistent processes (set GNEWP_NO_TIPS=1 to silence)
+Pass 1: 39/40 succeeded in strict -k order (Seq 17 exited 42, logged in 9-col TSV)
+Pass 2 (--resume-failed): recovered ONLY -&gt; PAT_0017|sample_0017.sorted|chr18:100000-200000|meta_17_c30</code></pre>
+
+      <h2 id="perf"><span class="step-num">5</span> Performance &amp; Telemetry</h2>
+      <p>From the audited 9-device matrix (<a href="../benchmarks.html">A4: 500-row TSV, <code>--colsep '\t' -j 12 -k</code>, <code>/bin/sh</code> active on both</a>):</p>
+      <ul>
+        <li><strong>Raspberry Pi 5:</strong> <strong>70.2 ms</strong> vs. 1,386.7 ms GNU (<strong>19.8&times; faster</strong>, byte-identical stdout).</li>
+        <li><strong>Raspberry Pi 4 (<code>rpi01</code>):</strong> <strong>301.3 ms</strong> vs. 3,983.2 ms GNU (<strong>13.2&times; faster</strong>, byte-identical stdout).</li>
+        <li><strong>Apple M5 Max:</strong> <strong>128.5 ms</strong> vs. 1,299.4 ms GNU (<strong>10.1&times; faster</strong>, byte-identical stdout).</li>
+        <li><strong><code>dlbox</code>:</strong> <strong>146.0 ms</strong> (solo).</li>
+      </ul>
+
+      <h2 id="prod"><span class="step-num">6</span> Production Hardening</h2>
+      <ul>
+        <li>Pair <code>--joblog</code> with <code>--retries 2</code> for automatic retry of transient I/O hiccups before falling back to <code>--resume-failed</code>.</li>
+        <li>For fail-fast CI pipelines, pass <code>--halt now,fail=1</code> so active jobs terminate immediately and the exact failing exit code propagates.</li>
+        <li>Notice the <code>gnewp: tip:</code> message above? Tutorial 03 shows how to turn that per-item Python script into a persistent <code>--worker</code> pool.</li>
+      </ul>
+
+      <div class="pager">
+        <a href="01-genomics-fastq.html"><small>&larr; Previous</small><span>01 &middot; Genomics FASTQ/FASTA</span></a>
+        <a href="03-python-workers.html" class="next"><small>Next &rarr;</small><span>03 &middot; Python Worker Pools</span></a>
+      </div>
+    </main>
+  </div>
+
+  <footer class="site-footer">
+    <p><strong>GNew Parallel (<code>gnewp</code>)</strong> v0.2.2 &middot; <a href="https://github.com/erolrecep/gnew-parallel">GitHub</a></p>
+  </footer>
+  <script src="../js/site.js"></script>
+</body>
+</html>

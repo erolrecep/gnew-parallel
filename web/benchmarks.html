@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>9-Device Benchmarks — GNew Parallel (gnewp)</title>
+  <meta name="description" content="Audited 9-device RCRE v2.7.0 benchmark and sanitizer matrix for GNew Parallel.">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/docs.css">
+</head>
+<body>
+  <header class="navbar">
+    <a href="index.html" class="nav-brand">
+      <span class="brand-badge">gnewp</span>
+      <span>GNew Parallel</span>
+    </a>
+    <nav>
+      <ul class="nav-links">
+        <li><a href="index.html">Overview</a></li>
+        <li><a href="getting-started.html">Getting Started</a></li>
+        <li><a href="tutorials/index.html">Tutorials</a></li>
+        <li><a href="benchmarks.html" class="active">Benchmarks</a></li>
+        <li><a href="reference.html">CLI Reference</a></li>
+        <li><a href="https://github.com/erolrecep/gnew-parallel" class="btn-cta">GitHub ↗</a></li>
+      </ul>
+    </nav>
+  </header>
+
+  <div class="docs-layout">
+    <aside class="docs-sidebar">
+      <div class="sidebar-group">
+        <div class="sidebar-title">Benchmarks</div>
+        <ul class="sidebar-nav">
+          <li><a href="#matrix" class="active">9-Device Summary Matrix</a></li>
+          <li><a href="#lazy-nvml">Lazy NVML Impact (dlbox)</a></li>
+          <li><a href="#probes">Architecture --probe Table</a></li>
+          <li><a href="#reproduce">Reproduce Locally</a></li>
+        </ul>
+      </div>
+      <div class="sidebar-group">
+        <div class="sidebar-title">Source of Truth</div>
+        <ul class="sidebar-nav">
+          <li><a href="https://github.com/erolrecep/gnew-parallel/blob/main/docs/benchmarks.md">docs/benchmarks.md ↗</a></li>
+        </ul>
+      </div>
+    </aside>
+
+    <main class="docs-content">
+      <div class="badge-row" style="margin-bottom: 0.75rem;">
+        <span class="badge badge-cyan">RCRE v2.7.0 &middot; ABI 0x020000</span>
+        <span class="badge badge-emerald">234/234 Suites &middot; 4,428/4,428 Assertions</span>
+      </div>
+      <h1>Audited 9-Device Benchmarks</h1>
+      <p class="docs-lead">Every number mirrors <a href="https://github.com/erolrecep/gnew-parallel/blob/main/docs/benchmarks.md"><code>docs/benchmarks.md</code></a> verbatim, separating apples-to-apples orchestration (Part A) from domain extensions (Part B).</p>
+
+      <h2 id="matrix">Cross-Device Test &amp; Benchmark Summary</h2>
+      <div class="filter-bar" data-filter-group="bench-matrix">
+        <button type="button" class="tab-btn active" data-filter="all">All 9 Devices</button>
+        <button type="button" class="tab-btn" data-filter="workstation">Workstations (2)</button>
+        <button type="button" class="tab-btn" data-filter="sbc">Raspberry Pi 5 (1)</button>
+        <button type="button" class="tab-btn" data-filter="edge">Edge Cluster (6)</button>
+      </div>
+
+      <div class="table-wrap" id="bench-matrix">
+        <table>
+          <thead>
+            <tr>
+              <th>Device</th>
+              <th>Arch / Compiler</th>
+              <th>Tests</th>
+              <th>Sanitizer / Fuzz</th>
+              <th class="num">A1 Cold / RSS</th>
+              <th class="num">A2 1k CLI</th>
+              <th class="num">A4 TSV 500</th>
+              <th class="num">A5 256M <code>--pipe</code></th>
+              <th class="num">B1 192M FASTQ</th>
+              <th class="num">B2 <code>--worker</code></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr data-category="workstation">
+              <td><strong>M5 Max</strong></td>
+              <td>arm64 / Apple Clang</td>
+              <td>26/26 (492)</td>
+              <td>ASan+UBSan+LSan + 25k</td>
+              <td class="num">5.2 ms / 1,856 KiB (<strong>24.8&times;</strong>)</td>
+              <td class="num">129.5 ms (<strong>18.8&times;</strong>)</td>
+              <td class="num">128.5 ms (<strong>10.1&times;</strong>)</td>
+              <td class="num"><strong>3.29 GiB/s</strong> (<strong>3.5&times;</strong>)</td>
+              <td class="num"><strong>2.24 GiB/s</strong> (<strong>3.5&times;</strong>)</td>
+              <td class="num">16.1 ms (<strong>28.0&times; / 57.2&times;</strong>)</td>
+            </tr>
+            <tr data-category="workstation">
+              <td><strong>dlbox</strong></td>
+              <td>x86-64 AVX2 / GCC 15.2</td>
+              <td>26/26 (492)</td>
+              <td>ASan+UBSan+LSan + 25k</td>
+              <td class="num">4.0 ms / 2,608 KiB (solo)</td>
+              <td class="num">370.3 ms (solo)</td>
+              <td class="num">146.0 ms (solo)</td>
+              <td class="num"><strong>2.16 GiB/s</strong> (solo)</td>
+              <td class="num"><strong>1.58 GiB/s</strong> (solo)</td>
+              <td class="num">26.7 ms (<strong>29.5&times;</strong> own)</td>
+            </tr>
+            <tr data-category="sbc">
+              <td><strong>rpi5ai</strong></td>
+              <td>aarch64 A76 / GCC 14.2</td>
+              <td>26/26 (492)</td>
+              <td>ASan+UBSan+LSan + 25k</td>
+              <td class="num">1.4 ms / 1,616 KiB (<strong>72.9&times;</strong>)</td>
+              <td class="num">180.9 ms (<strong>14.0&times;</strong>)</td>
+              <td class="num">70.2 ms (<strong>19.8&times;</strong>)</td>
+              <td class="num"><strong>1.54 GiB/s</strong> (<strong>4.5&times;</strong>)</td>
+              <td class="num"><strong>1.01 GiB/s</strong> (<strong>3.1&times;</strong>)</td>
+              <td class="num">48.5 ms (<strong>47.9&times; / 64.4&times;</strong>)</td>
+            </tr>
+            <tr data-category="edge">
+              <td><strong>rpi01</strong></td>
+              <td>aarch64 A72 / Clang 16</td>
+              <td>26/26 (492)</td>
+              <td>UBSan + 25k‡</td>
+              <td class="num">4.6 ms / 1,664 KiB (<strong>67.1&times;</strong>)</td>
+              <td class="num">617.6 ms (<strong>11.9&times;</strong>)</td>
+              <td class="num">301.3 ms (<strong>13.2&times;</strong>)</td>
+              <td class="num">0.57 GiB/s (<strong>4.8&times;</strong>)</td>
+              <td class="num">0.47 GiB/s (<strong>4.0&times;</strong>)</td>
+              <td class="num">175.7 ms (<strong>47.8&times; / 58.7&times;</strong>)</td>
+            </tr>
+            <tr data-category="edge">
+              <td><strong>rpi02</strong></td>
+              <td>aarch64 A72 / Clang 16</td>
+              <td>26/26 (492)</td>
+              <td>UBSan + 25k‡</td>
+              <td class="num">4.6 ms / n/a (solo)</td>
+              <td class="num">588.4 ms (solo)</td>
+              <td class="num">295.8 ms (solo)</td>
+              <td class="num">0.67 GiB/s (solo)</td>
+              <td class="num">0.53 GiB/s (solo)</td>
+              <td class="num">167.2 ms (<strong>47.6&times;</strong> own)</td>
+            </tr>
+            <tr data-category="edge">
+              <td><strong>rpi03</strong></td>
+              <td>aarch64 A72 / Clang 16</td>
+              <td>26/26 (492)</td>
+              <td>UBSan + 25k‡</td>
+              <td class="num">4.7 ms / n/a (solo)</td>
+              <td class="num">626.2 ms (solo)</td>
+              <td class="num">311.3 ms (solo)</td>
+              <td class="num">0.59 GiB/s (solo)</td>
+              <td class="num">0.48 GiB/s (solo)</td>
+              <td class="num">174.5 ms (<strong>48.4&times;</strong> own)</td>
+            </tr>
+            <tr data-category="edge">
+              <td><strong>rpi04</strong></td>
+              <td>aarch64 A72 / Clang 16</td>
+              <td>26/26 (492)</td>
+              <td>UBSan + 25k‡</td>
+              <td class="num">4.6 ms / n/a (solo)</td>
+              <td class="num">616.4 ms (solo)</td>
+              <td class="num">305.1 ms (solo)</td>
+              <td class="num">0.58 GiB/s (solo)</td>
+              <td class="num">0.48 GiB/s (solo)</td>
+              <td class="num">175.8 ms (<strong>48.0&times;</strong> own)</td>
+            </tr>
+            <tr data-category="edge">
+              <td><strong>jetson4GB</strong></td>
+              <td>aarch64 A57 / GCC 13.4</td>
+              <td>26/26 (492)</td>
+              <td>UBSan + 25k‡</td>
+              <td class="num">6.7 ms / n/a (solo)</td>
+              <td class="num">662.2 ms (solo)</td>
+              <td class="num">324.3 ms (solo)</td>
+              <td class="num">0.66 GiB/s (solo)</td>
+              <td class="num">0.48 GiB/s (solo)</td>
+              <td class="num">234.2 ms (<strong>43.3&times;</strong> own)</td>
+            </tr>
+            <tr data-category="edge">
+              <td><strong>jetson2GB</strong></td>
+              <td>aarch64 A57 / GCC 13.4</td>
+              <td>26/26 (492)</td>
+              <td>UBSan + 25k‡</td>
+              <td class="num">6.4 ms / n/a (solo)</td>
+              <td class="num">644.7 ms (solo)</td>
+              <td class="num">321.6 ms (solo)</td>
+              <td class="num">0.66 GiB/s (solo)</td>
+              <td class="num">0.49 GiB/s (solo)</td>
+              <td class="num">223.5 ms (<strong>44.9&times;</strong> own)</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p style="font-size: 0.84rem; color: var(--text-dim);">
+        Speedups are vs. installed GNU Parallel (<code>20261122</code> M5 Max, <code>20240222</code> rpi5ai, <code>20221122</code> rpi01). ‡ On 39-bit VA aarch64 kernels (RPi 4 Debian 12 + Jetson Nano kernel 4.9), ASan shadow init hits <code>sanitizer_allocator_primary64.h:131/133</code>; all 6 nodes passed the full 26/26 UBSan suite + 25k UBSan fuzzer.
+      </p>
+
+      <h2 id="lazy-nvml">Measured Impact of Lazy NVML Initialization (<code>dlbox</code>)</h2>
+      <p>Gating <code>gnp_gpu_init()</code> behind <code>cfg-&gt;use_gpus</code> eliminated unconditional <code>dlopen("libnvidia-ml.so.1")</code> on CPU-only runs:</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Metric</th><th class="num">Before</th><th class="num">After (Lazy NVML)</th><th class="num">Delta</th></tr></thead>
+          <tbody>
+            <tr><td>A1 Cold 1-Job</td><td class="num">45.3 ms</td><td class="num"><strong>4.0 ms</strong></td><td class="num"><strong>11.3&times; faster</strong></td></tr>
+            <tr><td>A1 Peak RSS</td><td class="num">28,700 KiB</td><td class="num"><strong>2,608 KiB</strong></td><td class="num"><strong>11.0&times; leaner</strong></td></tr>
+            <tr><td>A5 256 MiB <code>--pipe</code></td><td class="num">1.63 GiB/s</td><td class="num"><strong>2.16 GiB/s</strong></td><td class="num"><strong>+32.5%</strong></td></tr>
+            <tr><td>B1 192 MiB FASTQ</td><td class="num">1.16 GiB/s</td><td class="num"><strong>1.58 GiB/s</strong></td><td class="num"><strong>+36.2%</strong></td></tr>
+            <tr><td>B2 <code>--worker</code> (300 tasks)</td><td class="num">70.9 ms (11.6&times;)</td><td class="num"><strong>26.7 ms (29.5&times;)</strong></td><td class="num"><strong>2.66&times; faster</strong></td></tr>
+            <tr><td>Strict ASan+UBSan+LSan</td><td class="num">56 B driver leak</td><td class="num"><strong>PASS (0 leaks)</strong></td><td class="num"><strong>Clean</strong></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="probes">Architecture <code>--probe</code> Summary</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Node</th><th>SIMD HAL</th><th>Topology / Steering</th><th>Caches (L1d / L2 / L3 / line)</th><th class="num">RAM</th><th>Reactor / Pipe</th></tr></thead>
+          <tbody>
+            <tr><td>M5 Max</td><td><code>ARM NEON 128-bit</code></td><td>18 (P:6, E:12) / Mach QoS</td><td>128 KiB / 16 MiB / unknown / 128 B</td><td class="num">128 GiB</td><td>kqueue / OS default</td></tr>
+            <tr><td>dlbox</td><td><code>x86 AVX2 256-bit</code></td><td>32 / homogeneous</td><td>32 KiB / 512 KiB / 8 MiB / 64 B</td><td class="num">61,859 MiB</td><td>epoll / 1 MiB</td></tr>
+            <tr><td>rpi5ai</td><td><code>ARM NEON 128-bit</code></td><td>4 / homogeneous</td><td>64 KiB / 512 KiB / 2 MiB / 64 B</td><td class="num">16,218 MiB</td><td>epoll / 1 MiB</td></tr>
+            <tr><td>rpi01–rpi04</td><td><code>ARM NEON 128-bit</code></td><td>4 / homogeneous</td><td>32 KiB / 1 MiB / unknown / 64 B</td><td class="num">907–7,810 MiB</td><td>epoll / 1 MiB</td></tr>
+            <tr><td>jetson4GB / 2GB</td><td><code>ARM NEON 128-bit</code></td><td>4 / homogeneous</td><td>32 KiB / 2 MiB / unknown / 64 B</td><td class="num">1,980–3,964 MiB</td><td>epoll / 1 MiB</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="reproduce">Reproduce Locally</h2>
+      <pre><code>make all
+make test
+make test-sanitizers
+make fuzz
+make bench</code></pre>
+
+      <div class="pager">
+        <a href="tutorials/index.html"><small>&larr; Previous</small><span>Workflow Tutorials</span></a>
+        <a href="reference.html" class="next"><small>Next &rarr;</small><span>CLI Reference</span></a>
+      </div>
+    </main>
+  </div>
+
+  <footer class="site-footer">
+    <p><strong>GNew Parallel (<code>gnewp</code>)</strong> v0.2.2 &middot; <a href="https://github.com/erolrecep/gnew-parallel/blob/main/docs/benchmarks.md">Full Markdown Report</a></p>
+  </footer>
+  <script src="js/site.js"></script>
+</body>
+</html>

@@ -2,7 +2,9 @@
 
 Scientists, HPC administrators, and systems engineers rely on **GNU Parallel** because its Unix CLI ergonomics are unmatched: no background daemons to configure, no YAML cluster manifests, and expressive path/column placeholders (`{}`, `{.}`, `{/}`, `--colsep`, `:::`, `::::`) that compose naturally with POSIX pipes.
 
-**GNew Parallel (`gnewp` v0.2.2)** was engineered in **ISO C23 + RCRE v1.1** to serve as a drop-in replacement for single-node GNU Parallel workflows—preserving that exact command-line grammar while eliminating Perl 5 startup, `/tmp` metadata, scalar I/O, and hardware-blindness bottlenecks.
+**GNew Parallel (`gnewp` v0.2.2)** was engineered in **ISO C23 + RCRE v2.7** to serve as a drop-in replacement for single-node GNU Parallel workflows—preserving that exact command-line grammar while eliminating Perl 5 startup, `/tmp` metadata, scalar I/O, and hardware-blindness bottlenecks.
+
+> **Interactive Tutorials & Runnable Workflows:** See [`examples/workflows/`](./examples/workflows/README.md) (verified in CI by `make test-examples`), the static docs portal in [`web/`](./web/index.html), and the latest **9-device RCRE v2.7.0** matrix in [`docs/benchmarks.md`](./docs/benchmarks.md).
 
 ---
 

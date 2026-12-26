@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Tutorial 01: Genomics FASTQ/FASTA Streaming — GNew Parallel</title>
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg">
+  <link rel="stylesheet" href="../css/style.css">
+  <link rel="stylesheet" href="../css/docs.css">
+</head>
+<body>
+  <header class="navbar">
+    <a href="../index.html" class="nav-brand">
+      <span class="brand-badge">gnewp</span>
+      <span>GNew Parallel</span>
+    </a>
+    <nav>
+      <ul class="nav-links">
+        <li><a href="../index.html">Overview</a></li>
+        <li><a href="../getting-started.html">Getting Started</a></li>
+        <li><a href="index.html" class="active">Tutorials</a></li>
+        <li><a href="../benchmarks.html">Benchmarks</a></li>
+        <li><a href="../reference.html">CLI Reference</a></li>
+        <li><a href="https://github.com/erolrecep/gnew-parallel" class="btn-cta">GitHub ↗</a></li>
+      </ul>
+    </nav>
+  </header>
+
+  <div class="docs-layout">
+    <aside class="docs-sidebar">
+      <div class="sidebar-group">
+        <div class="sidebar-title">Scientific Workflows</div>
+        <ul class="sidebar-nav">
+          <li><a href="index.html">Catalog Overview</a></li>
+          <li><a href="01-genomics-fastq.html" class="active">01 &middot; Genomics FASTQ/FASTA</a></li>
+          <li><a href="02-cohort-manifests.html">02 &middot; Wide Cohort Manifests</a></li>
+          <li><a href="03-python-workers.html">03 &middot; Python Worker Pools</a></li>
+          <li><a href="04-gpu-vram-gating.html">04 &middot; GPU VRAM Gating</a></li>
+          <li><a href="05-hpc-audit-profile.html">05 &middot; HPC Audit &amp; Tracing</a></li>
+        </ul>
+      </div>
+      <div class="sidebar-group">
+        <div class="sidebar-title">On This Page</div>
+        <ul class="sidebar-nav">
+          <li><a href="#problem">1. Problem &amp; Bottleneck</a></li>
+          <li><a href="#setup">2. Setup &amp; Data</a></li>
+          <li><a href="#pipeline">3. Annotated Pipeline</a></li>
+          <li><a href="#output">4. Expected Output</a></li>
+          <li><a href="#perf">5. Performance &amp; Telemetry</a></li>
+          <li><a href="#prod">6. Production Hardening</a></li>
+        </ul>
+      </div>
+    </aside>
+
+    <main class="docs-content">
+      <div class="badge-row" style="margin-bottom: 0.75rem;">
+        <span class="badge badge-cyan">Tutorial 01 &middot; Bioinformatics</span>
+        <span class="badge">Beginner</span>
+        <span class="badge"><a href="https://github.com/erolrecep/gnew-parallel/tree/main/examples/workflows/01-genomics-fastq" style="color: inherit;">Source on GitHub ↗</a></span>
+      </div>
+      <h1>Atomic FASTQ &amp; FASTA SIMD Streaming</h1>
+      <p class="docs-lead">Stream variable-length sequencing reads and multi-line contigs across parallel workers with zero split records using <code>--pipe --fastq</code> and <code>--pipe --fasta</code>.</p>
+
+      <h2 id="problem"><span class="step-num">1</span> Scientific Problem &amp; Bottleneck</h2>
+      <p>Bioinformatics QC pipelines stream multi-gigabyte FASTQ (4 lines per read) and FASTA (multi-line sequences starting with <code>&gt;</code>) datasets. Naive byte-block splitting slices reads in half, and GNU Parallel's <code>--pipe -L 4</code> resets line counting at block edges—risking corrupted records when read lengths vary.</p>
+      <p><code>gnewp</code> maps seekable files with zero-copy <code>mmap</code>, scans boundaries using ARM NEON / x86 AVX2 vector kernels (<code>rcre_hal.find_byte</code>), guarantees atomic 4-line FASTQ and <code>\n&gt;</code> FASTA cuts, and releases consumed interior pages with <code>MADV_DONTNEED</code>.</p>
+
+      <h2 id="setup"><span class="step-num">2</span> Setup &amp; Synthetic Data</h2>
+      <p>Run the complete self-contained workflow from the repository root (generates 20,000 variable-length 60–120 bp FASTQ reads and 500 multi-line FASTA contigs in a temp directory):</p>
+      <pre><code>bash examples/workflows/01-genomics-fastq/run.sh</code></pre>
+
+      <h2 id="pipeline"><span class="step-num">3</span> Annotated <code>gnewp</code> Pipeline</h2>
+      <pre><code># 1. Atomic 4-line FASTQ streaming with JSON resource audit
+"$GNEWP" -j 4 --pipe --fastq --block 256K --audit=json \
+    python3 examples/workflows/01-genomics-fastq/qc_worker.py \
+    &lt; cohort_reads.fastq \
+    &gt; qc.out \
+    2&gt; audit.json
+
+# 2. Atomic multi-line FASTA streaming (cuts strictly on "\n&gt;")
+"$GNEWP" -j 4 --pipe --fasta --block 64K grep -c '^&gt;' &lt; contigs.fasta</code></pre>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Flag</th><th>Role in This Pipeline</th></tr></thead>
+          <tbody>
+            <tr><td><code>--pipe</code></td><td>Splits <code>stdin</code> across 4 workers using zero-copy <code>mmap</code> on regular files.</td></tr>
+            <tr><td><code>--fastq</code></td><td>Guarantees every chunk contains complete 4-line FASTQ records.</td></tr>
+            <tr><td><code>--fasta</code></td><td>Cuts strictly on <code>\n&gt;</code> sequence header boundaries.</td></tr>
+            <tr><td><code>--block 256K</code></td><td>Target chunk size (also auto-sizes Linux pipes via <code>F_SETPIPE_SZ</code>).</td></tr>
+            <tr><td><code>--audit=json</code></td><td>Writes machine-readable <code>wait4(2)</code> saturation telemetry to <code>stderr</code>.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="output"><span class="step-num">4</span> Expected Output &amp; Correctness Check</h2>
+      <p><code>qc_worker.py</code> asserts <code>len(lines) % 4 == 0</code>, checks <code>@</code> and <code>+</code> markers on every record, and sums read counts across chunks:</p>
+      <pre><code>Generated 20000 FASTQ reads -&gt; .../cohort_reads.fastq
+Generated 500 FASTA contigs -&gt; .../contigs.fasta
+Audit classification: COMPUTE-BOUND (Optimal CPU Saturation) | CPU eff: 87.2%
+FASTQ verified: reads=20000 passed_q30=15000 gc=60.00% (0 split records)
+FASTA verified: contigs=500</code></pre>
+
+      <h2 id="perf"><span class="step-num">5</span> Performance &amp; Telemetry</h2>
+      <p>From the audited 9-device matrix (<a href="../benchmarks.html">192 MiB FASTQ, <code>--block 16M -j 12</code></a>):</p>
+      <ul>
+        <li><strong>Apple M5 Max:</strong> <strong>74.6 ms (2.24 GiB/s)</strong> — <strong>3.5&times; faster</strong> than GNU <code>--pipe -L 4</code> + record-safe.</li>
+        <li><strong><code>dlbox</code> (AVX2):</strong> <strong>105.5 ms (1.58 GiB/s)</strong>.</li>
+        <li><strong>Raspberry Pi 5:</strong> <strong>165.5 ms (1.01 GiB/s)</strong> — <strong>3.1&times; faster</strong> + record-safe.</li>
+        <li><strong>Raspberry Pi 4 (<code>rpi01</code>):</strong> <strong>352.5 ms (0.47 GiB/s)</strong> — <strong>4.0&times; faster</strong> + record-safe.</li>
+      </ul>
+
+      <h2 id="prod"><span class="step-num">6</span> Production Hardening</h2>
+      <ul>
+        <li>On multi-GB files, increase <code>--block</code> to <code>16M</code> or <code>64M</code> to amortize per-chunk spawn overhead.</li>
+        <li><code>gnewp</code> automatically calls <code>MADV_DONTNEED</code> on completed interior <code>mmap</code> pages so 8+ GiB inputs stay within RAM budgets on SBCs and containers.</li>
+        <li>If your downstream tool runs multi-threaded (e.g., <code>fastp</code>), pass <code>--threads 1</code> or lower <code>-j</code> and verify with <code>--audit</code>.</li>
+      </ul>
+
+      <div class="pager">
+        <a href="index.html"><small>&larr; Previous</small><span>Tutorial Catalog</span></a>
+        <a href="02-cohort-manifests.html" class="next"><small>Next &rarr;</small><span>02 &middot; Wide Cohort Manifests</span></a>
+      </div>
+    </main>
+  </div>
+
+  <footer class="site-footer">
+    <p><strong>GNew Parallel (<code>gnewp</code>)</strong> v0.2.2 &middot; <a href="https://github.com/erolrecep/gnew-parallel">GitHub</a></p>
+  </footer>
+  <script src="../js/site.js"></script>
+</body>
+</html>
