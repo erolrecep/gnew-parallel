@@ -5,6 +5,7 @@ on:
     branches: [ main ]
     paths:
       - 'web/**'
+      - 'docs/GNew_Parallel_Scientific_Resource_Management_EBook.pdf'
       - '.github/workflows/deploy-pages.yml'
   workflow_dispatch:
 
@@ -29,6 +30,9 @@ jobs:
 
       - name: Setup GitHub Pages
         uses: actions/configure-pages@v6
+
+      - name: Stage technical e-book PDF
+        run: cp docs/GNew_Parallel_Scientific_Resource_Management_EBook.pdf web/
 
       - name: Upload web artifacts
         uses: actions/upload-pages-artifact@v5
