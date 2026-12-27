@@ -101,6 +101,7 @@ static inline int test_suite_report(void) {
                s_test_suite_state.tests_passed, s_test_suite_state.assertions_checked, RCRE_CLR_RESET);
     }
     printf("%s======================================================================%s\n\n", RCRE_CLR_CYAN, RCRE_CLR_RESET);
+    fflush(stdout);
     return (s_test_suite_state.tests_failed > 0) ? 1 : 0;
 }
 
@@ -143,6 +144,7 @@ static inline int test_suite_report(void) {
         printf("    %s[ASSERT FAILED]%s %s:%d:\n" \
                "      Expression '%s' is FALSE (expected TRUE)\n", \
                RCRE_CLR_RED, RCRE_CLR_RESET, __FILE__, __LINE__, #cond); \
+        fflush(stdout); \
         return; \
     } \
 } while (0)
@@ -154,6 +156,7 @@ static inline int test_suite_report(void) {
         printf("    %s[ASSERT FAILED]%s %s:%d:\n" \
                "      Expression '%s' is TRUE (expected FALSE)\n", \
                RCRE_CLR_RED, RCRE_CLR_RESET, __FILE__, __LINE__, #cond); \
+        fflush(stdout); \
         return; \
     } \
 } while (0)
@@ -165,6 +168,7 @@ static inline int test_suite_report(void) {
         printf("    %s[ASSERT FAILED]%s %s:%d:\n" \
                "      Pointer '%s' is NULL (expected non-NULL)\n", \
                RCRE_CLR_RED, RCRE_CLR_RESET, __FILE__, __LINE__, #ptr); \
+        fflush(stdout); \
         return; \
     } \
 } while (0)
@@ -176,6 +180,7 @@ static inline int test_suite_report(void) {
         printf("    %s[ASSERT FAILED]%s %s:%d:\n" \
                "      Pointer '%s' is %p (expected NULL)\n", \
                RCRE_CLR_RED, RCRE_CLR_RESET, __FILE__, __LINE__, #ptr, (void*)(ptr)); \
+        fflush(stdout); \
         return; \
     } \
 } while (0)
@@ -191,6 +196,7 @@ static inline int test_suite_report(void) {
                "      Actual:   %lld (0x%llX)\n", \
                RCRE_CLR_RED, RCRE_CLR_RESET, __FILE__, __LINE__, #expected, #actual, \
                _exp, (unsigned long long)_exp, _act, (unsigned long long)_act); \
+        fflush(stdout); \
         return; \
     } \
 } while (0)
@@ -206,6 +212,7 @@ static inline int test_suite_report(void) {
                "      Actual:   %llu (0x%llX)\n", \
                RCRE_CLR_RED, RCRE_CLR_RESET, __FILE__, __LINE__, #expected, #actual, \
                _exp, _exp, _act, _act); \
+        fflush(stdout); \
         return; \
     } \
 } while (0)
@@ -224,6 +231,7 @@ static inline int test_suite_report(void) {
                "      Diff:     %.6e (Tolerance: %.6e)\n", \
                RCRE_CLR_RED, RCRE_CLR_RESET, __FILE__, __LINE__, #expected, #actual, #eps, \
                _exp, _act, _diff, _eps); \
+        fflush(stdout); \
         return; \
     } \
 } while (0)
@@ -242,6 +250,7 @@ static inline int test_suite_report(void) {
                "      Diff:     %.8e (Tolerance: %.8e)\n", \
                RCRE_CLR_RED, RCRE_CLR_RESET, __FILE__, __LINE__, #expected, #actual, #eps, \
                _exp, _act, _diff, _eps); \
+        fflush(stdout); \
         return; \
     } \
 } while (0)
@@ -262,6 +271,7 @@ static inline int test_suite_report(void) {
                    "      Diff:     %.6e (Tolerance: %.6e)\n", \
                    RCRE_CLR_RED, RCRE_CLR_RESET, __FILE__, __LINE__, #expected, #actual, #eps, \
                    _i, _exp_arr[_i], _act_arr[_i], _diff, _eps); \
+            fflush(stdout); \
             return; \
         } \
     } \
@@ -280,6 +290,7 @@ static inline int test_suite_report(void) {
                    "      Actual:   0x%02X (%u)\n", \
                    RCRE_CLR_RED, RCRE_CLR_RESET, __FILE__, __LINE__, #expected, #actual, #size, \
                    _i, _exp_mem[_i], _exp_mem[_i], _act_mem[_i], _act_mem[_i]); \
+            fflush(stdout); \
             return; \
         } \
     } \
@@ -296,6 +307,7 @@ static inline int test_suite_report(void) {
                "      Actual:   \"%s\"\n", \
                RCRE_CLR_RED, RCRE_CLR_RESET, __FILE__, __LINE__, #expected, #actual, \
                _exp_str ? _exp_str : "(null)", _act_str ? _act_str : "(null)"); \
+        fflush(stdout); \
         return; \
     } \
 } while (0)

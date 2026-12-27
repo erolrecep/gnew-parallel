@@ -183,12 +183,17 @@ int gnp_fd_copy_to(GNP_Fd src_fd, int dst_raw_fd, uint8_t* scratch, size_t scrat
     if (lseek(src_fd.raw, 0, SEEK_SET) < 0) return -1;
 
 #if defined(__linux__)
+    struct stat src_st;
     struct stat dst_st;
-    if (fstat(dst_raw_fd, &dst_st) == 0 && S_ISFIFO(dst_st.st_mode)) {
+    if (fstat(src_fd.raw, &src_st) == 0 && S_ISREG(src_st.st_mode) &&
+        fstat(dst_raw_fd, &dst_st) == 0 && S_ISFIFO(dst_st.st_mode)) {
         loff_t off = 0;
+        loff_t total = (loff_t)src_st.st_size;
         bool tried_any = false;
-        while (true) {
-            ssize_t s = splice(src_fd.raw, &off, dst_raw_fd, nullptr, 1024ULL * 1024ULL, SPLICE_F_MOVE);
+        while (off < total) {
+            size_t want = (size_t)(total - off);
+            if (want > 1024ULL * 1024ULL) want = 1024ULL * 1024ULL;
+            ssize_t s = splice(src_fd.raw, &off, dst_raw_fd, nullptr, want, SPLICE_F_MOVE);
             if (s > 0) {
                 tried_any = true;
                 continue;
@@ -201,6 +206,9 @@ int gnp_fd_copy_to(GNP_Fd src_fd, int dst_raw_fd, uint8_t* scratch, size_t scrat
                 break; /* Seamless fallback to userspace read/write loop */
             }
             return -1;
+        }
+        if (off >= total) {
+            return 0;
         }
         if (lseek(src_fd.raw, 0, SEEK_SET) < 0) return -1;
     }

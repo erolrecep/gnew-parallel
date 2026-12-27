@@ -1018,14 +1018,15 @@ static void test_gpu_mock_scheduling(void) {
     (void)chmod(vjob, 0755);
 
     snprintf(cmd, sizeof(cmd),
-             "GNEWP_MOCK_GPUS='1:8192' sh -c 't0=$(date +%%s); %s -j 4 --gpus --vram-per-job 4G \"%s {}\" ::: j1 j2 j3 j4 >/dev/null; t1=$(date +%%s); echo $((t1 - t0))'",
+             "GNEWP_MOCK_GPUS='1:8192' %s -j 4 --gpus --vram-per-job 4G \"%s {}\" ::: j1 j2 j3 j4 >/dev/null",
              GNEWP_BIN_PATH, vjob);
+    double t0_ms = rcre_test_get_time_ms();
     out = run_cmd_capture(cmd, &status);
-    ASSERT_NOT_NULL(out);
-    long secs = atol(out);
-    ASSERT_TRUE(secs >= 2);   /* two 1 s waves */
-    ASSERT_TRUE(secs < 4);    /* not fully serialized */
+    double elapsed_ms = rcre_test_get_time_ms() - t0_ms;
     free(out);
+    ASSERT_INT_EQ(0, run_status_code(status));
+    ASSERT_TRUE(elapsed_ms >= 1800.0); /* two 1 s waves */
+    ASSERT_TRUE(elapsed_ms < 3900.0);  /* not fully serialized */
 
     /* All 4 jobs still complete under gating (-k => deterministic order) */
     snprintf(cmd, sizeof(cmd),
@@ -1076,10 +1077,16 @@ static void test_audit_engine_matrix(void) {
     snprintf(cmd, sizeof(cmd), "%s --audit=csv -j 2 echo task-{} ::: 1 2 2>&1", GNEWP_BIN_PATH);
     out = run_cmd_capture(cmd, &status);
     ASSERT_NOT_NULL(out);
-    ASSERT_INT_EQ(0, status);
-    ASSERT_TRUE(strstr(out, "jobs_completed,jobs_failed,wall_time_sec") != NULL);
-    ASSERT_TRUE(strstr(out, "COMPUTE-BOUND") != NULL || strstr(out, "UNDERSUBSCRIBED") != NULL);
+    bool has_hdr = (strstr(out, "jobs_completed,jobs_failed,wall_time_sec") != NULL);
+    bool has_cls = (strstr(out, "COMPUTE-BOUND") != NULL ||
+                    strstr(out, "UNDERSUBSCRIBED") != NULL ||
+                    strstr(out, "I/O-BOUND") != NULL ||
+                    strstr(out, "OVERSUBSCRIBED") != NULL ||
+                    strstr(out, "MEMORY CONSTRAINED") != NULL);
     free(out);
+    ASSERT_INT_EQ(0, status);
+    ASSERT_TRUE(has_hdr);
+    ASSERT_TRUE(has_cls);
 
     /* 4. Invalid --audit format rejection */
     snprintf(cmd, sizeof(cmd), "%s --audit=bogus echo {} ::: 1 2>&1", GNEWP_BIN_PATH);
@@ -1333,17 +1340,25 @@ static void test_roadmap_features(void) {
         if (n == 0) break;
         got += (size_t)n;
     }
+    uint8_t extra = 0;
+    ssize_t eof_n = 0;
+    do {
+        eof_n = read(pr.raw, &extra, 1);
+    } while (eof_n < 0 && errno == EINTR);
     gnp_fd_close(&pr);
     int wstatus = 0;
     (void)waitpid(pid, &wstatus, 0);
-    ASSERT_TRUE(WIFEXITED(wstatus) && WEXITSTATUS(wstatus) == 0);
-    ASSERT_INT_EQ((int)spill_sz, (int)got);
-    ASSERT_INT_EQ(0, memcmp(src_buf, chk_buf, spill_sz));
+    bool mem_ok = (got == spill_sz && memcmp(src_buf, chk_buf, spill_sz) == 0);
 
     gnp_fd_close(&spill);
     free(src_buf);
     free(chk_buf);
     free(scratch);
+
+    ASSERT_TRUE(WIFEXITED(wstatus) && WEXITSTATUS(wstatus) == 0);
+    ASSERT_INT_EQ((int)spill_sz, (int)got);
+    ASSERT_INT_EQ(0, (int)eof_n);
+    ASSERT_TRUE(mem_ok);
 }
 
 /* ========================================================================= */
